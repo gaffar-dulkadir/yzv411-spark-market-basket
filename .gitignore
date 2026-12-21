@@ -1,0 +1,12 @@
+.venv/
+.jdk/
+.uv-cache/
+.uv-python/
+.spark-work/
+data/
+__pycache__/
+*.pyc
+report/*.aux
+report/*.log
+report/*.out
+report/*.toc

@@ -1,0 +1,292 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+
+\usetheme{Madrid}
+\usecolortheme{seahorse}
+\setbeamertemplate{navigation symbols}{}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{amsmath}
+
+\definecolor{ituBlue}{RGB}{24, 58, 107}
+\definecolor{accentTeal}{RGB}{27, 158, 119}
+\setbeamercolor{structure}{fg=ituBlue}
+\setbeamercolor{title}{fg=white,bg=ituBlue}
+\setbeamercolor{frametitle}{fg=white,bg=ituBlue}
+\setbeamercolor{palette primary}{fg=white,bg=ituBlue}
+\setbeamercolor{palette secondary}{fg=white,bg=ituBlue!80}
+\setbeamercolor{palette tertiary}{fg=white,bg=ituBlue!90}
+
+\title[YZV411E Big Data Analytics]{Large Scale Market Basket and Product Recommendation System with Apache Spark}
+\subtitle{YZV411E --- Big Data Analytics Final Project}
+\author[Majidov, Dulkadir, Korkut]{Azizagha Majidov (150230910) \and Gaffar Dulkadir (150210306) \and H\"{u}seyin Korkut (150210314)}
+\institute{Istanbul Technical University \\ Department of Artificial Intelligence and Data Engineering}
+\date{December 2026}
+
+\begin{document}
+
+% ---------------------------------------------------------
+\begin{frame}
+    \titlepage
+\end{frame}
+
+% ---------------------------------------------------------
+\begin{frame}{1. Problem Definition \& Motivation}
+    \begin{columns}[T]
+        \begin{column}{0.52\textwidth}
+            \textbf{Real-World Challenge}
+            \begin{itemize}
+                \item Online supermarkets (Instacart, Amazon) process \textbf{millions of orders} and \textbf{tens of millions of interactions}.
+                \item Single-machine tools like \textbf{Pandas} hit out-of-memory errors or take hours for FP-Growth and matrix factorization.
+            \end{itemize}
+            \vspace{0.4cm}
+            \textbf{Our Objectives}
+            \begin{enumerate}
+                \item Build a distributed \textbf{Apache Spark} pipeline on \textbf{$>$1 GB} of e-commerce data.
+                \item Discover frequent basket rules via \textbf{FP-Growth} (\textit{``Customers also bought''}).
+                \item Train a personalized \textbf{ALS} recommender and evaluate \textbf{RMSE}.
+                \item Benchmark \textbf{CSV vs.\ Parquet} and \textbf{1 vs.\ 2 vs.\ 4 workers}.
+            \end{enumerate}
+        \end{column}
+        \begin{column}{0.44\textwidth}
+            \begin{block}{Key Pipeline Numbers}
+                \begin{itemize}
+                    \item \textbf{Raw CSV Data:} 1,459.2 MB (1.43 GB)
+                    \item \textbf{Instacart Baskets:} 3.35M orders
+                    \item \textbf{Order-Product Rows:} 33.82M
+                    \item \textbf{Amazon Reviews:} 14.08M ratings
+                    \item \textbf{Unified ALS Matrix:} 27.94M rows
+                    \item \textbf{Engine:} Apache Spark 3.5.5 + MLlib
+                \end{itemize}
+            \end{block}
+        \end{column}
+    \end{columns}
+\end{frame}
+
+% ---------------------------------------------------------
+\begin{frame}{2. Datasets \& Schema Unification Strategy}
+    \begin{columns}[T]
+        \begin{column}{0.48\textwidth}
+            \textbf{Two Domain-Aligned Datasets ($>$1 GB)}
+            \begin{itemize}
+                \item \textbf{Instacart Market Basket (680.3 MB):} 3.42M orders, 33.82M order-product rows, 49,688 unique grocery products.
+                \item \textbf{Amazon Grocery Reviews (778.9 MB):} 14.08M customer star ratings (1--5 scale).
+                \item \textbf{Combined Raw Size:} \textbf{1,459.2 MB (1.43 GB)}.
+            \end{itemize}
+            \vspace{0.3cm}
+            \textbf{Clean Combining Strategy (No Expensive JOIN)}
+            \begin{itemize}
+                \item Keep Instacart basket tables for \textbf{FP-Growth}.
+                \item Convert both datasets to \texttt{(user\_id, item\_id, interaction)} and combine with \texttt{UNION} for \textbf{ALS}.
+            \end{itemize}
+        \end{column}
+        \begin{column}{0.48\textwidth}
+            \begin{block}{Interaction Mapping (1--5 Scale)}
+                \begin{itemize}
+                    \item \textbf{Instacart (13.86M rows, 49.6\%):}
+                    \[
+                        \text{interaction} = \min\!\big(5.0,\, 1.0 + \ln(1 + c + r)\big)
+                    \]
+                    where $c$ = purchase count, $r$ = reorder count.
+                    \item \textbf{Amazon (14.08M rows, 50.4\%):} Direct 1--5 star rating; string IDs hashed with $+10^7$ offset to prevent ID collisions.
+                \end{itemize}
+            \end{block}
+            \vspace{0.2cm}
+            \begin{alertblock}{Hash Partitioning}
+                Applied \texttt{repartition(16, "user\_id")} to guarantee even distribution across workers without data skew.
+            \end{alertblock}
+        \end{column}
+    \end{columns}
+\end{frame}
+
+% ---------------------------------------------------------
+\begin{frame}{3. Distributed Spark Cluster Architecture}
+    \begin{itemize}
+        \item \textbf{1 Spark Master} (RPC port \texttt{7077}, Web UI \texttt{8080}) + \textbf{scalable Spark Workers} (1, 2, or 4 workers; 2 cores \& 2~GB RAM each).
+        \item Shared local \texttt{/data} storage (Docker bind mount / shared folder) instead of heavy HDFS setup.
+    \end{itemize}
+    \vspace{0.15cm}
+    \begin{center}
+        \includegraphics[width=0.92\textwidth,height=0.62\textheight,keepaspectratio]{figures/spark_ui.jpg}
+    \end{center}
+\end{frame}
+
+% ---------------------------------------------------------
+\begin{frame}{4. CSV vs.\ Parquet \& Partition Load Balance}
+    \begin{columns}[T]
+        \begin{column}{0.52\textwidth}
+            \begin{center}
+                \includegraphics[width=\textwidth]{figures/csv_vs_parquet.png}
+            \end{center}
+            \vspace{-0.2cm}
+            \small
+            \begin{itemize}
+                \item \textbf{4.41$\times$ smaller} on disk (1,459 MB $\rightarrow$ 331 MB).
+                \item \textbf{16.17$\times$ faster} analytical scan (9.76~s $\rightarrow$ 0.60~s) via columnar pruning \& binary encoding.
+            \end{itemize}
+        \end{column}
+        \begin{column}{0.46\textwidth}
+            \begin{center}
+                \includegraphics[width=\textwidth]{figures/partition_balance.png}
+            \end{center}
+            \vspace{-0.2cm}
+            \small
+            \begin{itemize}
+                \item \texttt{repartition("user\_id")} distributes 27.94M rows evenly ($\approx$6.99M per worker read split).
+                \item \textbf{Max/Min ratio = 1.004} ($<$0.4\% skew).
+            \end{itemize}
+        \end{column}
+    \end{columns}
+\end{frame}
+
+% ---------------------------------------------------------
+\begin{frame}{5. Market Basket Analysis with Spark MLlib FP-Growth}
+    \begin{columns}[T]
+        \begin{column}{0.40\textwidth}
+            \textbf{Parameter Tuning (3.35M Baskets)}
+            \vspace{0.15cm}
+            \scriptsize
+            \begin{tabular}{@{}rrrr@{}}
+                \toprule
+                \textbf{minSup} & \textbf{minConf} & \textbf{Rules} & \textbf{Time (s)} \\
+                \midrule
+                0.015 & 0.20 & 6 & 50.6 \\
+                0.010 & 0.20 & 11 & 91.6 \\
+                \textbf{0.005} & \textbf{0.20} & \textbf{37} & \textbf{230.9} \\
+                0.005 & 0.30 & 5 & 227.7 \\
+                \bottomrule
+            \end{tabular}
+            \vspace{0.35cm}
+            \footnotesize
+            \textbf{Key Insights}
+            \begin{itemize}
+                \item Integer \texttt{product\_id} baskets cut memory \& shuffle cost.
+                \item \textbf{Recipe pairs:} Cilantro $\rightarrow$ Limes (lift \textbf{5.80}), Garlic $\rightarrow$ Onion (lift \textbf{5.72}).
+                \item \textbf{Organic affinity:} Organic buyers co-purchase organic produce.
+                \item Highest confidence: Organic Fuji Apple $\rightarrow$ Banana (\textbf{37.8\%}).
+            \end{itemize}
+        \end{column}
+        \begin{column}{0.58\textwidth}
+            \begin{center}
+                \includegraphics[width=\textwidth]{figures/fpgrowth_rules.png}
+            \end{center}
+        \end{column}
+    \end{columns}
+\end{frame}
+
+% ---------------------------------------------------------
+\begin{frame}{6. Collaborative Filtering with Spark MLlib ALS}
+    \begin{columns}[T]
+        \begin{column}{0.44\textwidth}
+            \textbf{Model Setup \& Evaluation}
+            \begin{itemize}
+                \item \textbf{Split:} 80\% Train (22.35M) / 20\% Test (5.59M).
+                \item \textbf{Hyperparameters:} \texttt{rank=10}, \texttt{maxIter=10}, \texttt{regParam=0.1}, \texttt{coldStartStrategy="drop"}.
+                \item \textbf{Training Time:} 92.3~s (2 workers).
+            \end{itemize}
+            \vspace{0.2cm}
+            \begin{block}{Test Accuracy (4.64M Evaluated Pairs)}
+                \begin{tabular}{@{}lr@{}}
+                    \textbf{Overall Test RMSE} & \textbf{1.2386} \\
+                    Overall Test MAE & 0.8675 \\
+                    \textbf{Instacart RMSE (dense)} & \textbf{0.6562} \\
+                    Amazon RMSE (sparse 0-core) & 1.7828 \\
+                \end{tabular}
+            \end{block}
+        \end{column}
+        \begin{column}{0.53\textwidth}
+            \textbf{Sample Top-5 Unseen Recommendations}
+            \vspace{0.15cm}
+            \scriptsize
+            \begin{tabular}{@{}rclr@{}}
+                \toprule
+                \textbf{User} & \textbf{\#} & \textbf{Recommended Product} & \textbf{Pred.} \\
+                \midrule
+                31310 & 1 & Orange Energy Shots & 4.343 \\
+                31310 & 2 & Pure Zero & 3.954 \\
+                31310 & 3 & Resin IIPA & 3.765 \\
+                31310 & 4 & Bean Cheese XXL Burrito & 3.738 \\
+                31310 & 5 & Zero Peach Enhanced Water & 3.725 \\
+                \midrule
+                182401 & 1 & Orange Energy Shots & 4.509 \\
+                182401 & 2 & Pure Zero & 4.267 \\
+                182401 & 3 & Very Rare Blended Scotch Whisky & 4.132 \\
+                182401 & 4 & Resin IIPA & 4.080 \\
+                182401 & 5 & Chocolate Brownie Mochi & 4.036 \\
+                \bottomrule
+            \end{tabular}
+            \vspace{0.2cm}
+            \footnotesize
+            \textit{Insight:} Dense repeat purchases in Instacart yield sharp predictions (RMSE 0.66), while sparse Amazon reviews increase overall variance.
+        \end{column}
+    \end{columns}
+\end{frame}
+
+% ---------------------------------------------------------
+\begin{frame}{7. Distributed Speed-up Benchmarks (1 vs.\ 2 vs.\ 4 Workers)}
+    \begin{center}
+        \includegraphics[width=0.86\textwidth]{figures/speedup_benchmark.png}
+    \end{center}
+    \vspace{-0.25cm}
+    \begin{columns}[T]
+        \begin{column}{0.48\textwidth}
+            \scriptsize
+            \begin{tabular}{@{}rrrrrr@{}}
+                \toprule
+                \textbf{Workers} & \textbf{Cores} & \textbf{FP (s)} & \textbf{ALS (s)} & \textbf{Total (s)} & \textbf{ALS Sp.} \\
+                \midrule
+                1 & 2 & 87.7 & 111.0 & 198.7 & 1.00$\times$ \\
+                2 & 4 & \textbf{60.0} & 74.6 & \textbf{134.6} & 1.49$\times$ \\
+                4 & 8 & 75.4 & \textbf{66.7} & 142.1 & \textbf{1.66$\times$} \\
+                \bottomrule
+            \end{tabular}
+        \end{column}
+        \begin{column}{0.50\textwidth}
+            \footnotesize
+            \begin{itemize}
+                \item \textbf{1 $\rightarrow$ 2 workers:} 1.48$\times$ overall speedup (both stages scale well).
+                \item \textbf{2 $\rightarrow$ 4 workers:} ALS keeps scaling (\textbf{1.66$\times$}); FP-Growth hits single-host shuffle/I/O overhead.
+            \end{itemize}
+        \end{column}
+    \end{columns}
+\end{frame}
+
+% ---------------------------------------------------------
+\begin{frame}{8. Conclusion \& Future Work}
+    \begin{columns}[T]
+        \begin{column}{0.52\textwidth}
+            \textbf{What We Achieved}
+            \begin{itemize}
+                \item Built an end-to-end distributed Apache Spark pipeline on \textbf{1.43 GB} of combined grocery data.
+                \item Proved \textbf{Parquet} gives \textbf{4.41$\times$} smaller storage and \textbf{16.17$\times$} faster analytical reads with balanced hash partitioning (\textbf{1.004} max/min ratio).
+                \item Extracted actionable market basket rules (\textbf{lift up to 5.80}) via \textbf{FP-Growth}.
+                \item Trained \textbf{ALS} on \textbf{27.94M} interactions in 92~s (\textbf{Instacart RMSE = 0.6562}).
+                \item Verified real multi-worker scaling (\textbf{1.66$\times$} ALS speedup).
+            \end{itemize}
+        \end{column}
+        \begin{column}{0.44\textwidth}
+            \begin{block}{Future Improvements}
+                \begin{itemize}
+                    \item Implicit-feedback ALS (\texttt{implicitPrefs=True}) with popularity debiasing for more diverse top-5 suggestions.
+                    \item Hyperparameter grid search via Spark \texttt{CrossValidator}.
+                    \item Multi-machine cloud cluster deployment to remove single-host disk/loopback contention.
+                \end{itemize}
+            \end{block}
+        \end{column}
+    \end{columns}
+\end{frame}
+
+% ---------------------------------------------------------
+\begin{frame}
+    \centering
+    \vspace{1.2cm}
+    {\Huge \textcolor{ituBlue}{\textbf{Thank You!}}}\\[0.6cm]
+    {\Large Questions \& Discussion}\\[1.0cm]
+    \small
+    Azizagha Majidov (150230910) $\cdot$ Gaffar Dulkadir (150210306) $\cdot$ H\"{u}seyin Korkut (150210314)\\[0.2cm]
+    \textit{YZV411E --- Big Data Analytics, Istanbul Technical University}
+\end{frame}
+
+\end{document}

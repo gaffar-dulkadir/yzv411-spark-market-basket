@@ -1,0 +1,26 @@
+user_id,rank,product_id,product_name,predicted_score
+31310,1,43553,Orange Energy Shots,4.343
+31310,2,2406,Pure Zero,3.954
+31310,3,17816,Resin IIPA,3.765
+31310,4,47909,Bean Cheese XXL Burrito,3.738
+31310,5,15201,Zero Peach Nutrient Enhanced Water Beverage,3.725
+75304,1,43553,Orange Energy Shots,4.058
+75304,2,2406,Pure Zero,3.774
+75304,3,17816,Resin IIPA,3.539
+75304,4,15201,Zero Peach Nutrient Enhanced Water Beverage,3.52
+75304,5,47909,Bean Cheese XXL Burrito,3.515
+151994,1,43553,Orange Energy Shots,4.287
+151994,2,2406,Pure Zero,3.962
+151994,3,17816,Resin IIPA,3.716
+151994,4,15201,Zero Peach Nutrient Enhanced Water Beverage,3.713
+151994,5,47909,Bean Cheese XXL Burrito,3.674
+152144,1,43553,Orange Energy Shots,3.873
+152144,2,2406,Pure Zero,3.659
+152144,3,47909,Bean Cheese XXL Burrito,3.503
+152144,4,15201,Zero Peach Nutrient Enhanced Water Beverage,3.463
+152144,5,17816,Resin IIPA,3.445
+182401,1,43553,Orange Energy Shots,4.509
+182401,2,2406,Pure Zero,4.267
+182401,3,38529,Very Rare Blended  Scotch Whisky,4.132
+182401,4,17816,Resin IIPA,4.08
+182401,5,43746,Chocolate Brownie Mochi,4.036

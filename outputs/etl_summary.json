@@ -1,0 +1,21 @@
+{
+  "raw_csv_size_mb": 1459.2,
+  "instacart_csv_size_mb": 680.32,
+  "amazon_csv_size_mb": 778.88,
+  "parquet_size_mb": 330.68,
+  "compression_ratio": 4.41,
+  "csv_count_read_sec": 2.972,
+  "parquet_count_read_sec": 0.552,
+  "csv_agg_scan_sec": 9.76,
+  "parquet_agg_scan_sec": 0.604,
+  "agg_speedup_x": 16.17,
+  "instacart_orders": 3421083,
+  "instacart_order_products_total": 33819106,
+  "instacart_unique_products": 49688,
+  "amazon_reviews_rows": 14081170,
+  "unified_als_rows": 27944915,
+  "unified_instacart_rows": 13863746,
+  "unified_amazon_rows": 14081169,
+  "num_partitions": 4,
+  "partition_skew_max_min_ratio": 1.004
+}

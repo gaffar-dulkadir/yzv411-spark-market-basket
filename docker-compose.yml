@@ -1,0 +1,32 @@
+services:
+  spark-master:
+    image: apache/spark:3.5.5-python3
+    container_name: spark-master
+    command: >
+      /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master
+      --host spark-master --port 7077 --webui-port 8080
+    ports:
+      - "8080:8080"
+      - "7077:7077"
+    volumes:
+      - ./data:/data
+      - ./scripts:/scripts
+      - ./outputs:/outputs
+    environment:
+      - SPARK_NO_DAEMONIZE=true
+
+  spark-worker:
+    image: apache/spark:3.5.5-python3
+    depends_on:
+      - spark-master
+    command: >
+      /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker
+      spark://spark-master:7077 --cores 2 --memory 2g
+    volumes:
+      - ./data:/data
+      - ./scripts:/scripts
+      - ./outputs:/outputs
+    environment:
+      - SPARK_NO_DAEMONIZE=true
+    deploy:
+      replicas: 2

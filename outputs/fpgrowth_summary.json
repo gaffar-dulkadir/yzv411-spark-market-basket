@@ -1,0 +1,38 @@
+{
+  "total_baskets": 3346083,
+  "basket_prep_sec": 17.425,
+  "main_config": {
+    "min_support": 0.005,
+    "min_confidence": 0.2
+  },
+  "experiments": [
+    {
+      "min_support": 0.015,
+      "min_confidence": 0.2,
+      "frequent_itemsets": 69,
+      "association_rules": 6,
+      "runtime_sec": 50.635
+    },
+    {
+      "min_support": 0.01,
+      "min_confidence": 0.2,
+      "frequent_itemsets": 116,
+      "association_rules": 11,
+      "runtime_sec": 91.566
+    },
+    {
+      "min_support": 0.005,
+      "min_confidence": 0.2,
+      "frequent_itemsets": 328,
+      "association_rules": 37,
+      "runtime_sec": 230.92
+    },
+    {
+      "min_support": 0.005,
+      "min_confidence": 0.3,
+      "frequent_itemsets": 328,
+      "association_rules": 5,
+      "runtime_sec": 227.714
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+min_support,min_confidence,frequent_itemsets,association_rules,runtime_sec
+0.015,0.2,69,6,50.635
+0.01,0.2,116,11,91.566
+0.005,0.2,328,37,230.92
+0.005,0.3,328,5,227.714

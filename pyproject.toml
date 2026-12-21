@@ -1,0 +1,13 @@
+[project]
+name = "yzv411-spark-market-basket"
+version = "0.1.0"
+description = "YZV411E Big Data Analytics - Large Scale Market Basket and Product Recommendation System with Apache Spark"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "pyspark==3.5.5",
+    "setuptools>=70.0.0",
+    "matplotlib>=3.9.0",
+    "pandas>=2.2.0",
+    "numpy>=1.26.0",
+    "python-pptx>=1.0.0",
+]

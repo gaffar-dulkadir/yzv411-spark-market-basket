@@ -1,0 +1,15 @@
+{
+  "total_interactions": 27944915,
+  "train_rows": 22354750,
+  "test_rows": 5590165,
+  "evaluated_test_rows": 4635273,
+  "rank": 10,
+  "max_iter": 10,
+  "reg_param": 0.1,
+  "train_sec": 92.277,
+  "eval_sec": 15.263,
+  "overall_rmse": 1.2386,
+  "overall_mae": 0.8675,
+  "instacart_rmse": 0.6562,
+  "amazon_rmse": 1.7828
+}

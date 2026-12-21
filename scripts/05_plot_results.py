@@ -26,34 +26,10 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
+from bench_stats import summarise_benchmarks  # noqa: E402
+
 CSV_COLOR, PQ_COLOR = "#d95f02", "#1b9e77"
 FP_COLOR, ALS_COLOR, TOTAL_COLOR = "#1b9e77", "#386cb0", "#d95f02"
-
-
-def karp_flatt(speedup, p):
-    """Experimentally determined serial fraction; NaN for p == 1."""
-    with np.errstate(divide="ignore", invalid="ignore"):
-        return np.where(p > 1, (1 / speedup - 1 / p) / (1 - 1 / p), np.nan)
-
-
-def summarise_benchmarks(bench):
-    if "rep" not in bench.columns:
-        bench = bench.assign(rep=1)
-    g = bench.groupby(["workers", "total_cores"])
-    out = g.agg(n_runs=("rep", "count"),
-                fpgrowth_mean=("fpgrowth_sec", "mean"), fpgrowth_std=("fpgrowth_sec", "std"),
-                als_mean=("als_sec", "mean"), als_std=("als_sec", "std"),
-                total_mean=("total_sec", "mean"), total_std=("total_sec", "std"),
-                rmse_mean=("rmse", "mean")).reset_index().sort_values("workers")
-    out = out.fillna({"fpgrowth_std": 0.0, "als_std": 0.0, "total_std": 0.0})
-    base = out[out["workers"] == out["workers"].min()].iloc[0]
-    p = (out["workers"] / base["workers"]).to_numpy(dtype=float)
-    for stage in ["total", "als", "fpgrowth"]:
-        s = base[f"{stage}_mean"] / out[f"{stage}_mean"]
-        out[f"{stage}_speedup"] = s.round(4)
-        out[f"{stage}_efficiency_pct"] = (100 * s / p).round(2)
-        out[f"{stage}_karp_flatt"] = np.round(karp_flatt(s.to_numpy(), p), 4)
-    return out
 
 
 def plot_csv_vs_parquet(etl, output_dir, fig_dir):

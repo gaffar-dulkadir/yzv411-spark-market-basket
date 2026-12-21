@@ -1,6 +1,7 @@
 services:
   spark-master:
-    image: apache/spark:3.5.5-python3
+    build: .
+    image: yzv411-spark:3.5.5
     container_name: spark-master
     command: >
       /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master
@@ -16,7 +17,7 @@ services:
       - SPARK_NO_DAEMONIZE=true
 
   spark-worker:
-    image: apache/spark:3.5.5-python3
+    image: yzv411-spark:3.5.5
     depends_on:
       - spark-master
     command: >

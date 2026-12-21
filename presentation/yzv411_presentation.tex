@@ -19,6 +19,9 @@
 \setbeamercolor{palette secondary}{fg=white,bg=ituBlue!80}
 \setbeamercolor{palette tertiary}{fg=white,bg=ituBlue!90}
 
+% All numbers come from outputs/ via scripts/09_export_report_data.py (red ?? = not generated yet)
+\input{generated/metrics}
+
 \title[YZV411E Big Data Analytics]{Large Scale Market Basket and Product Recommendation System with Apache Spark}
 \subtitle{YZV411E --- Big Data Analytics Final Project}
 \author[Majidov, Dulkadir, Korkut]{Azizagha Majidov (150230910) \and Gaffar Dulkadir (150210306) \and H\"{u}seyin Korkut (150210314)}
@@ -33,31 +36,32 @@
 \end{frame}
 
 % ---------------------------------------------------------
-\begin{frame}{1. Problem Definition \& Motivation}
+\begin{frame}{1. Problem \& Motivation}
     \begin{columns}[T]
         \begin{column}{0.52\textwidth}
-            \textbf{Real-World Challenge}
+            \textbf{Challenge}
             \begin{itemize}
-                \item Online supermarkets (Instacart, Amazon) process \textbf{millions of orders} and \textbf{tens of millions of interactions}.
-                \item Single-machine tools like \textbf{Pandas} hit out-of-memory errors or take hours for FP-Growth and matrix factorization.
+                \item Grocery platforms produce millions of baskets and tens of millions of user--item interactions.
+                \item Generic single-node FP-Growth needs a one-hot basket matrix: \textbf{$\approx$\SnOneHotGiB{}~GiB} for our data.
+                \item The raw rows fit in RAM (\SnFrameMiB{}~MiB in Pandas), so this is a \textbf{scalability study}, not a ``Pandas crashes'' claim.
             \end{itemize}
-            \vspace{0.4cm}
-            \textbf{Our Objectives}
+            \vspace{0.3cm}
+            \textbf{Objectives}
             \begin{enumerate}
-                \item Build a distributed \textbf{Apache Spark} pipeline on \textbf{$>$1 GB} of e-commerce data.
-                \item Discover frequent basket rules via \textbf{FP-Growth} (\textit{``Customers also bought''}).
-                \item Train a personalized \textbf{ALS} recommender and evaluate \textbf{RMSE}.
-                \item Benchmark \textbf{CSV vs.\ Parquet} and \textbf{1 vs.\ 2 vs.\ 4 workers}.
+                \item Distributed Spark pipeline on $>$1~GiB of e-commerce data.
+                \item FP-Growth basket rules, validated on unseen baskets.
+                \item ALS recommendations, judged against baselines and with ranking metrics.
+                \item Measure CSV vs.\ Parquet and 1 / 2 / 4-worker scaling with repeated runs.
             \end{enumerate}
         \end{column}
         \begin{column}{0.44\textwidth}
-            \begin{block}{Key Pipeline Numbers}
+            \begin{block}{Key Numbers}
                 \begin{itemize}
-                    \item \textbf{Raw CSV Data:} 1,459.2 MB (1.43 GB)
-                    \item \textbf{Instacart Baskets:} 3.35M orders
-                    \item \textbf{Order-Product Rows:} 33.82M
-                    \item \textbf{Amazon Reviews:} 14.08M ratings
-                    \item \textbf{Unified ALS Matrix:} 27.94M rows
+                    \item \textbf{Raw CSV:} \RawCsvMiB{}~MiB (\RawCsvGiB{}~GiB)
+                    \item \textbf{Baskets:} \TotalBaskets
+                    \item \textbf{Order-product rows:} \OrderProductRowsM
+                    \item \textbf{Amazon ratings:} \AmazonRowsM
+                    \item \textbf{Unified ALS rows:} \UnifiedRowsM
                     \item \textbf{Engine:} Apache Spark 3.5.5 + MLlib
                 \end{itemize}
             \end{block}
@@ -66,212 +70,190 @@
 \end{frame}
 
 % ---------------------------------------------------------
-\begin{frame}{2. Datasets \& Schema Unification Strategy}
+\begin{frame}{2. Datasets \& Schema Unification}
     \begin{columns}[T]
         \begin{column}{0.48\textwidth}
-            \textbf{Two Domain-Aligned Datasets ($>$1 GB)}
+            \textbf{Two grocery datasets}
             \begin{itemize}
-                \item \textbf{Instacart Market Basket (680.3 MB):} 3.42M orders, 33.82M order-product rows, 49,688 unique grocery products.
-                \item \textbf{Amazon Grocery Reviews (778.9 MB):} 14.08M customer star ratings (1--5 scale).
-                \item \textbf{Combined Raw Size:} \textbf{1,459.2 MB (1.43 GB)}.
+                \item \textbf{Instacart} (\InstacartCsvMiB{}~MiB): \InstacartOrders{} orders, \UniqueProducts{} products; \texttt{eval\_set} marks each user's last order.
+                \item \textbf{Amazon Grocery} (\AmazonCsvMiB{}~MiB): \AmazonRows{} ratings; median user has \AmazonRevPerUserMedian{} rating(s).
             \end{itemize}
-            \vspace{0.3cm}
-            \textbf{Clean Combining Strategy (No Expensive JOIN)}
+            \vspace{0.2cm}
+            \textbf{No JOIN, common schema + UNION}
             \begin{itemize}
-                \item Keep Instacart basket tables for \textbf{FP-Growth}.
-                \item Convert both datasets to \texttt{(user\_id, item\_id, interaction)} and combine with \texttt{UNION} for \textbf{ALS}.
+                \item Instacart baskets kept for FP-Growth.
+                \item Both mapped to \texttt{(user\_id, item\_id, interaction, source)} for ALS.
             \end{itemize}
         \end{column}
         \begin{column}{0.48\textwidth}
-            \begin{block}{Interaction Mapping (1--5 Scale)}
-                \begin{itemize}
-                    \item \textbf{Instacart (13.86M rows, 49.6\%):}
-                    \[
-                        \text{interaction} = \min\!\big(5.0,\, 1.0 + \ln(1 + c + r)\big)
-                    \]
-                    where $c$ = purchase count, $r$ = reorder count.
-                    \item \textbf{Amazon (14.08M rows, 50.4\%):} Direct 1--5 star rating; string IDs hashed with $+10^7$ offset to prevent ID collisions.
-                \end{itemize}
+            \begin{block}{Interaction score}
+                \small
+                Instacart (\UnifiedInstacartPct): reorder count $= c-1$, so
+                \[ \text{interaction} = \min\!\big(5,\; 1 + \ln(2c)\big) \]
+                Amazon (\UnifiedAmazonPct): 1--5 stars, \textbf{collision-free} dense IDs (hashing would merge \AmazonHashUserCollisions{} users), duplicate pairs averaged.
             \end{block}
+        \end{column}
+    \end{columns}
+\end{frame}
+
+% ---------------------------------------------------------
+\begin{frame}{3. Spark Cluster}
+    \begin{itemize}
+        \item 1 Master (\texttt{7077}, UI \texttt{8080}) + 1, 2 or 4 Workers (2 cores, 2~GB each) on one 20-thread / 15~GB host.
+        \item Shared \texttt{/data} instead of HDFS; Docker Compose image (Spark + pandas) provided as an alternative.
+    \end{itemize}
+    \vspace{0.15cm}
+    \begin{center}
+        \includegraphics[width=0.9\textwidth,height=0.6\textheight,keepaspectratio]{figures/spark_ui.jpg}
+    \end{center}
+\end{frame}
+
+% ---------------------------------------------------------
+\begin{frame}{4. CSV vs.\ Parquet \& Partition Balance}
+    \begin{columns}[T]
+        \begin{column}{0.52\textwidth}
+            \includegraphics[width=\textwidth]{figures/csv_vs_parquet.png}
+            \small
+            \begin{itemize}
+                \item \textbf{Like-for-like} (1:1 conversion, \BenchRepeats{} runs): \textbf{\FmtCompression} smaller, \textbf{\FmtAggSpeedup} faster aggregates.
+                \item Pipeline footprint (\PipelineReduction) also includes aggregation, reported separately.
+            \end{itemize}
+        \end{column}
+        \begin{column}{0.46\textwidth}
+            \includegraphics[width=\textwidth]{figures/partition_balance.png}
+            \small
+            \begin{itemize}
+                \item Hash partitions measured \textbf{before write}: max/min \textbf{\HashSkew}.
+                \item Read-back splits are byte-based (max/min \ReadSplitSkew) and say nothing about hashing.
+                \item Key skew: top 1\% users hold \TopOnePctShare{} of rows.
+            \end{itemize}
+        \end{column}
+    \end{columns}
+\end{frame}
+
+% ---------------------------------------------------------
+\begin{frame}{5. Market Basket Analysis (FP-Growth)}
+    \begin{columns}[T]
+        \begin{column}{0.42\textwidth}
+            \scriptsize
+            \begin{tabular}{@{}rrrrr@{}}
+                \toprule
+                \textbf{minSup} & \textbf{minConf} & \textbf{Sets} & \textbf{Rules} & \textbf{s} \\
+                \midrule
+                \input{generated/tab_fp_exp}
+                \bottomrule
+            \end{tabular}
+            \vspace{0.25cm}
+            \footnotesize
+            \begin{itemize}
+                \item \FirstRuleAnte{} $\rightarrow$ \FirstRuleCons{} (lift \textbf{\FirstRuleLift}).
+                \item \RulesBananaCons{} of \RulesTotal{} rules end in a banana product (popularity effect).
+                \item Organic $\rightarrow$ organic: \OrgOrgShare{} vs.\ \NonOrgOrgShare{} for non-organic antecedents.
+                \item \textbf{Holdout} (unseen last orders): \HoldoutLiftGtOne{}/\PriorRules{} rules keep lift $>$1; median lift \MedTrainLift{} $\rightarrow$ \MedHoldoutLift.
+                \item Aisle level: \AisleRules{} rules, up to \AisleMaxAnte{} aisles per antecedent.
+            \end{itemize}
+        \end{column}
+        \begin{column}{0.56\textwidth}
+            \includegraphics[width=\textwidth]{figures/fpgrowth_rules.png}
+        \end{column}
+    \end{columns}
+\end{frame}
+
+% ---------------------------------------------------------
+\begin{frame}{6. Explicit ALS: Error vs.\ Baseline}
+    \begin{columns}[T]
+        \begin{column}{0.50\textwidth}
+            \small
+            80/20 random split, \texttt{rank}=10, \texttt{maxIter}=10, \texttt{regParam}=0.1, trained in \AlsTrainSec{}~s.
             \vspace{0.2cm}
-            \begin{alertblock}{Hash Partitioning}
-                Applied \texttt{repartition(16, "user\_id")} to guarantee even distribution across workers without data skew.
+
+            \begin{tabular}{@{}lrr@{}}
+                \toprule
+                & \textbf{Instacart} & \textbf{Amazon} \\
+                \midrule
+                ALS RMSE & \RmseInstacart & \RmseAmazon \\
+                Mean baseline RMSE & \RmseBaseInstacart & \RmseBaseAmazon \\
+                Target std & \StdInstacart & \StdAmazon \\
+                Cold-start dropped & \ColdDropInstacart & \ColdDropAmazon \\
+                \bottomrule
+            \end{tabular}
+        \end{column}
+        \begin{column}{0.46\textwidth}
+            \begin{alertblock}{Reading RMSE honestly}
+                \footnotesize
+                \begin{itemize}
+                    \item The Instacart target is a narrow transform of the purchase count, so low RMSE is partly the target, not the model.
+                    \item Diversity: \CovUsers{} users' top-5 lists contain only \CovUnfDistinct{} distinct products; with a $\geq$\MinItemBuyers{}-buyer filter: \CovFiltDistinct.
+                    \item RMSE does not measure ranking quality $\rightarrow$ next slide.
+                \end{itemize}
             \end{alertblock}
         \end{column}
     \end{columns}
 \end{frame}
 
 % ---------------------------------------------------------
-\begin{frame}{3. Distributed Spark Cluster Architecture}
+\begin{frame}{7. Next-Basket Recommendation as Ranking}
+    \small
+    Train on \texttt{prior} orders, predict each user's \textbf{last order} (\RankEvalUsers{} users, $K=\RankK$, Spark \texttt{RankingEvaluator}).
+    \vspace{0.2cm}
+    \begin{center}
+        \scriptsize
+        \begin{tabular}{@{}lrrrrr@{}}
+            \toprule
+            \textbf{Model} & \textbf{P@K} & \textbf{R@K} & \textbf{NDCG@K} & \textbf{MAP@K} & \textbf{Items} \\
+            \midrule
+            \input{generated/tab_ranking}
+            \bottomrule
+        \end{tabular}
+    \end{center}
+    \vspace{0.2cm}
+    \footnotesize
     \begin{itemize}
-        \item \textbf{1 Spark Master} (RPC port \texttt{7077}, Web UI \texttt{8080}) + \textbf{scalable Spark Workers} (1, 2, or 4 workers; 2 cores \& 2~GB RAM each).
-        \item Shared local \texttt{/data} storage (Docker bind mount / shared folder) instead of heavy HDFS setup.
+        \item \textbf{Personal popularity} (a user's own top products) is the reference any collaborative model must beat, because most next-basket items are reorders.
+        \item Implicit ALS (\texttt{implicitPrefs=True}) models purchase counts as confidence, the standard approach for this kind of data.
     \end{itemize}
-    \vspace{0.15cm}
+\end{frame}
+
+% ---------------------------------------------------------
+\begin{frame}{8. Scaling: 1 vs.\ 2 vs.\ 4 Workers (\BenchRuns{} Runs Each)}
     \begin{center}
-        \includegraphics[width=0.92\textwidth,height=0.62\textheight,keepaspectratio]{figures/spark_ui.jpg}
+        \includegraphics[width=0.78\textwidth]{figures/speedup_benchmark.png}
     \end{center}
-\end{frame}
-
-% ---------------------------------------------------------
-\begin{frame}{4. CSV vs.\ Parquet \& Partition Load Balance}
-    \begin{columns}[T]
-        \begin{column}{0.52\textwidth}
-            \begin{center}
-                \includegraphics[width=\textwidth]{figures/csv_vs_parquet.png}
-            \end{center}
-            \vspace{-0.2cm}
-            \small
-            \begin{itemize}
-                \item \textbf{4.41$\times$ smaller} on disk (1,459 MB $\rightarrow$ 331 MB).
-                \item \textbf{16.17$\times$ faster} analytical scan (9.76~s $\rightarrow$ 0.60~s) via columnar pruning \& binary encoding.
-            \end{itemize}
-        \end{column}
-        \begin{column}{0.46\textwidth}
-            \begin{center}
-                \includegraphics[width=\textwidth]{figures/partition_balance.png}
-            \end{center}
-            \vspace{-0.2cm}
-            \small
-            \begin{itemize}
-                \item \texttt{repartition("user\_id")} distributes 27.94M rows evenly ($\approx$6.99M per worker read split).
-                \item \textbf{Max/Min ratio = 1.004} ($<$0.4\% skew).
-            \end{itemize}
-        \end{column}
-    \end{columns}
-\end{frame}
-
-% ---------------------------------------------------------
-\begin{frame}{5. Market Basket Analysis with Spark MLlib FP-Growth}
-    \begin{columns}[T]
-        \begin{column}{0.40\textwidth}
-            \textbf{Parameter Tuning (3.35M Baskets)}
-            \vspace{0.15cm}
-            \scriptsize
-            \begin{tabular}{@{}rrrr@{}}
-                \toprule
-                \textbf{minSup} & \textbf{minConf} & \textbf{Rules} & \textbf{Time (s)} \\
-                \midrule
-                0.015 & 0.20 & 6 & 50.6 \\
-                0.010 & 0.20 & 11 & 91.6 \\
-                \textbf{0.005} & \textbf{0.20} & \textbf{37} & \textbf{230.9} \\
-                0.005 & 0.30 & 5 & 227.7 \\
-                \bottomrule
-            \end{tabular}
-            \vspace{0.35cm}
-            \footnotesize
-            \textbf{Key Insights}
-            \begin{itemize}
-                \item Integer \texttt{product\_id} baskets cut memory \& shuffle cost.
-                \item \textbf{Recipe pairs:} Cilantro $\rightarrow$ Limes (lift \textbf{5.80}), Garlic $\rightarrow$ Onion (lift \textbf{5.72}).
-                \item \textbf{Organic affinity:} Organic buyers co-purchase organic produce.
-                \item Highest confidence: Organic Fuji Apple $\rightarrow$ Banana (\textbf{37.8\%}).
-            \end{itemize}
-        \end{column}
-        \begin{column}{0.58\textwidth}
-            \begin{center}
-                \includegraphics[width=\textwidth]{figures/fpgrowth_rules.png}
-            \end{center}
-        \end{column}
-    \end{columns}
-\end{frame}
-
-% ---------------------------------------------------------
-\begin{frame}{6. Collaborative Filtering with Spark MLlib ALS}
-    \begin{columns}[T]
-        \begin{column}{0.44\textwidth}
-            \textbf{Model Setup \& Evaluation}
-            \begin{itemize}
-                \item \textbf{Split:} 80\% Train (22.35M) / 20\% Test (5.59M).
-                \item \textbf{Hyperparameters:} \texttt{rank=10}, \texttt{maxIter=10}, \texttt{regParam=0.1}, \texttt{coldStartStrategy="drop"}.
-                \item \textbf{Training Time:} 92.3~s (2 workers).
-            \end{itemize}
-            \vspace{0.2cm}
-            \begin{block}{Test Accuracy (4.64M Evaluated Pairs)}
-                \begin{tabular}{@{}lr@{}}
-                    \textbf{Overall Test RMSE} & \textbf{1.2386} \\
-                    Overall Test MAE & 0.8675 \\
-                    \textbf{Instacart RMSE (dense)} & \textbf{0.6562} \\
-                    Amazon RMSE (sparse 0-core) & 1.7828 \\
-                \end{tabular}
-            \end{block}
-        \end{column}
-        \begin{column}{0.53\textwidth}
-            \textbf{Sample Top-5 Unseen Recommendations}
-            \vspace{0.15cm}
-            \scriptsize
-            \begin{tabular}{@{}rclr@{}}
-                \toprule
-                \textbf{User} & \textbf{\#} & \textbf{Recommended Product} & \textbf{Pred.} \\
-                \midrule
-                31310 & 1 & Orange Energy Shots & 4.343 \\
-                31310 & 2 & Pure Zero & 3.954 \\
-                31310 & 3 & Resin IIPA & 3.765 \\
-                31310 & 4 & Bean Cheese XXL Burrito & 3.738 \\
-                31310 & 5 & Zero Peach Enhanced Water & 3.725 \\
-                \midrule
-                182401 & 1 & Orange Energy Shots & 4.509 \\
-                182401 & 2 & Pure Zero & 4.267 \\
-                182401 & 3 & Very Rare Blended Scotch Whisky & 4.132 \\
-                182401 & 4 & Resin IIPA & 4.080 \\
-                182401 & 5 & Chocolate Brownie Mochi & 4.036 \\
-                \bottomrule
-            \end{tabular}
-            \vspace{0.2cm}
-            \footnotesize
-            \textit{Insight:} Dense repeat purchases in Instacart yield sharp predictions (RMSE 0.66), while sparse Amazon reviews increase overall variance.
-        \end{column}
-    \end{columns}
-\end{frame}
-
-% ---------------------------------------------------------
-\begin{frame}{7. Distributed Speed-up Benchmarks (1 vs.\ 2 vs.\ 4 Workers)}
+    \vspace{-0.3cm}
     \begin{center}
-        \includegraphics[width=0.86\textwidth]{figures/speedup_benchmark.png}
+        \tiny
+        \begin{tabular}{@{}rrrrrrrrrr@{}}
+            \toprule
+            \textbf{W} & \textbf{Cores} & \textbf{FP (s)} & \textbf{ALS (s)} & \textbf{Total (s)} & \textbf{FP $S_p$} & \textbf{ALS $S_p$} & \textbf{Total $S_p$} & \textbf{FP $e_p$} & \textbf{ALS $e_p$} \\
+            \midrule
+            \input{generated/tab_bench}
+            \bottomrule
+        \end{tabular}
     \end{center}
-    \vspace{-0.25cm}
-    \begin{columns}[T]
-        \begin{column}{0.48\textwidth}
-            \scriptsize
-            \begin{tabular}{@{}rrrrrr@{}}
-                \toprule
-                \textbf{Workers} & \textbf{Cores} & \textbf{FP (s)} & \textbf{ALS (s)} & \textbf{Total (s)} & \textbf{ALS Sp.} \\
-                \midrule
-                1 & 2 & 87.7 & 111.0 & 198.7 & 1.00$\times$ \\
-                2 & 4 & \textbf{60.0} & 74.6 & \textbf{134.6} & 1.49$\times$ \\
-                4 & 8 & 75.4 & \textbf{66.7} & 142.1 & \textbf{1.66$\times$} \\
-                \bottomrule
-            \end{tabular}
-        \end{column}
-        \begin{column}{0.50\textwidth}
-            \footnotesize
-            \begin{itemize}
-                \item \textbf{1 $\rightarrow$ 2 workers:} 1.48$\times$ overall speedup (both stages scale well).
-                \item \textbf{2 $\rightarrow$ 4 workers:} ALS keeps scaling (\textbf{1.66$\times$}); FP-Growth hits single-host shuffle/I/O overhead.
-            \end{itemize}
-        \end{column}
-    \end{columns}
+    \footnotesize
+    Karp--Flatt $e_p$ rising with $p$ $\Rightarrow$ overhead grows with workers (not a fixed Amdahl fraction); event logs: FP-Growth fetch wait \FetchFpOne{}~s $\rightarrow$ \FetchFpFour{}~s, GC \GcFpOne{}~s $\rightarrow$ \GcFpFour{}~s (1 $\rightarrow$ 4 workers).
 \end{frame}
 
 % ---------------------------------------------------------
-\begin{frame}{8. Conclusion \& Future Work}
+\begin{frame}{9. Conclusion \& Future Work}
     \begin{columns}[T]
-        \begin{column}{0.52\textwidth}
-            \textbf{What We Achieved}
+        \begin{column}{0.54\textwidth}
+            \textbf{Findings}
             \begin{itemize}
-                \item Built an end-to-end distributed Apache Spark pipeline on \textbf{1.43 GB} of combined grocery data.
-                \item Proved \textbf{Parquet} gives \textbf{4.41$\times$} smaller storage and \textbf{16.17$\times$} faster analytical reads with balanced hash partitioning (\textbf{1.004} max/min ratio).
-                \item Extracted actionable market basket rules (\textbf{lift up to 5.80}) via \textbf{FP-Growth}.
-                \item Trained \textbf{ALS} on \textbf{27.94M} interactions in 92~s (\textbf{Instacart RMSE = 0.6562}).
-                \item Verified real multi-worker scaling (\textbf{1.66$\times$} ALS speedup).
+                \item Parquet: \FmtCompression{} smaller, \FmtAggSpeedup{} faster (like-for-like).
+                \item Hash partitions balanced (\HashSkew); key skew measured.
+                \item FP-Growth rules interpretable and checked on unseen baskets.
+                \item ALS judged against baselines; ranking metrics on a temporal split.
+                \item Single host: total speedup \SpeedupTotalTwo{} (2W) and \SpeedupTotalFour{} (4W).
             \end{itemize}
         \end{column}
-        \begin{column}{0.44\textwidth}
-            \begin{block}{Future Improvements}
+        \begin{column}{0.42\textwidth}
+            \begin{block}{Next Steps}
                 \begin{itemize}
-                    \item Implicit-feedback ALS (\texttt{implicitPrefs=True}) with popularity debiasing for more diverse top-5 suggestions.
-                    \item Hyperparameter grid search via Spark \texttt{CrossValidator}.
-                    \item Multi-machine cloud cluster deployment to remove single-host disk/loopback contention.
+                    \item Multi-machine cluster + weak-scaling study.
+                    \item Tune shuffle partitions, broadcast joins, AQE.
+                    \item Implicit ALS hyperparameter search.
+                    \item Hybrid: basket rules + ALS scores.
                 \end{itemize}
             \end{block}
         \end{column}

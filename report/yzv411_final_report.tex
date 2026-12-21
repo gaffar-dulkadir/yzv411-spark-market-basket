@@ -8,6 +8,7 @@
 \usepackage{booktabs}
 \usepackage{array}
 \usepackage{url}
+\usepackage{xcolor}
 \usepackage{hyperref}
 
 \hypersetup{
@@ -16,6 +17,11 @@
     citecolor=black,
     urlcolor=blue
 }
+
+% Every number in this report is generated from outputs/ by
+% scripts/09_export_report_data.py. Values that have not been produced yet
+% render as a red "??". Do not type numbers by hand.
+\input{generated/metrics}
 
 \begin{document}
 
@@ -30,170 +36,158 @@
 \maketitle
 
 \begin{abstract}
-Modern online retail platforms generate millions of shopping baskets and customer ratings every day. Processing this scale of transactional and user-item interaction data on a single-threaded script using tools such as Pandas quickly exceeds memory limits and leads to unacceptable runtimes. In this project, we design and evaluate an end-to-end distributed market basket analysis and product recommendation pipeline using Apache Spark (PySpark) and Spark MLlib. We combine the Instacart Market Basket Analysis dataset (3.42 million orders and 33.82 million order-product rows) with the Amazon Grocery \& Gourmet Food Reviews dataset (14.08 million reviews), forming a 1.43~GB raw CSV dataset. After cleaning and converting raw CSV files into Snappy-compressed Apache Parquet with hash partitioning on \texttt{user\_id}, storage size drops by 4.41$\times$ (from 1,459.2~MB to 330.7~MB) and analytical scan times improve by 16.17$\times$ while maintaining near-perfect partition load balance (max/min ratio 1.004). Using Spark MLlib FP-Growth on 3.35 million baskets, we discover strong grocery co-occurrence rules such as \textit{Organic Cilantro} $\rightarrow$ \textit{Limes} (lift 5.80) and \textit{Organic Garlic} $\rightarrow$ \textit{Organic Yellow Onion} (lift 5.72). Using Spark MLlib Alternating Least Squares (ALS) on 27.94 million unified interactions (80/20 split), we achieve an overall test RMSE of 1.2386 (0.6562 on Instacart and 1.7828 on Amazon) and generate top-5 personalized recommendations. Finally, scaling benchmarks across 1, 2, and 4 Spark workers demonstrate a 1.66$\times$ speedup for ALS and a 1.48$\times$ overall pipeline speedup, along with clear evidence of shuffle overhead at higher worker counts on a single host.
+We design and evaluate an end-to-end market basket analysis and product recommendation pipeline on Apache Spark (PySpark) and Spark MLlib, and we measure where distribution helps and where it does not. We combine the Instacart Market Basket Analysis dataset (\InstacartOrders{} orders, \OrderProductRows{} order-product rows) with the Amazon Grocery \& Gourmet Food ratings (\AmazonRows{} ratings), \RawCsvMiB{}~MiB (\RawCsvGiB{}~GiB) of raw CSV. In a like-for-like comparison (same rows, columns and query, \BenchRepeats{} warmed-up repetitions), Snappy-compressed Parquet is \FmtCompression{} smaller and answers aggregate queries \FmtAggSpeedup{} faster than CSV. FP-Growth on \TotalBaskets{} baskets yields rules such as \textit{\FirstRuleAnte{}}~$\rightarrow$~\textit{\FirstRuleCons{}} (lift \FirstRuleLift{}); re-mining on past orders and testing on each user's last order shows how well these rules generalise. Explicit ALS on \UnifiedRows{} unified interactions reaches an RMSE of \RmseInstacart{} on Instacart and \RmseAmazon{} on Amazon, which we compare against a mean-rating baseline (\RmseBaseInstacart{} and \RmseBaseAmazon{}). Because RMSE does not measure recommendation quality, we additionally evaluate next-basket recommendation with ranking metrics (NDCG@\RankK{}: implicit ALS \NdcgImplicitAls{}, personal popularity \NdcgPersonalPop{}). Repeated scaling runs on 1, 2 and 4 workers of a single host give total speedups of \SpeedupTotalTwo{} and \SpeedupTotalFour{}; we analyse the loss of efficiency with the Karp--Flatt metric and stage-level shuffle and GC statistics from Spark event logs.
 \end{abstract}
 
 \begin{IEEEkeywords}
-Apache Spark, PySpark, Big Data Analytics, Market Basket Analysis, FP-Growth, Collaborative Filtering, ALS, Apache Parquet, Distributed Computing.
+Apache Spark, PySpark, Big Data Analytics, Market Basket Analysis, FP-Growth, Collaborative Filtering, ALS, Apache Parquet, Distributed Computing, Scalability.
 \end{IEEEkeywords}
 
 \section{Introduction}
-\IEEEPARstart{E}{-commerce} platforms and online supermarkets such as Amazon and Instacart rely heavily on automated product discovery to improve customer experience and increase basket size. Two complementary machine learning tasks power these experiences: (1) \textit{market basket analysis}, which identifies products frequently purchased together for ``customers who bought this also bought'' checkout suggestions, and (2) \textit{collaborative filtering}, which predicts personalized user-item affinities from historical interactions.
+\IEEEPARstart{O}{nline} supermarkets rely on two complementary techniques for product discovery: \textit{market basket analysis}, which finds products frequently bought together (``customers who bought this also bought''), and \textit{collaborative filtering}, which predicts personalised user--item affinities from historical interactions.
 
-At real-world scale, both tasks become computationally prohibitive for single-machine, in-memory tools. Building transaction trees over more than three million baskets or factorizing sparse matrices containing nearly 28 million interactions requires distributed storage, columnar compression, and parallel computation across multiple workers.
+The goal of this project is to build both on a horizontally scalable engine and to measure, rather than assume, how it behaves. We are explicit about one point. On a single-node Pandas baseline (Section~\ref{sec:single}), the \SnRowsM{} Instacart order-product rows occupy only \SnFrameMiB{}~MiB in memory, and exact pair counting at our support threshold finishes in \SnTotalSec{}~s. The data therefore \emph{fits} on one machine. What does not scale on one machine is the generic input expected by single-node FP-Growth libraries, a one-hot basket matrix of about \SnOneHotGiB{}~GiB, and, more generally, workloads that grow beyond one host. We therefore treat this project as a scalability study of a distributed design, not as proof that Pandas fails.
 
-To address these challenges, this project implements a complete, reproducible distributed analytics pipeline using Apache Spark 3.5.5 and Spark MLlib. Our main contributions and deliverables are:
+Our contributions are:
 \begin{itemize}
-    \item A multi-node Spark cluster architecture (configurable for 1, 2, and 4 workers) backed by shared local storage (\texttt{/data}) and reproducible via both Docker Compose and a self-contained local Spark Standalone setup.
-    \item An automated ETL pipeline that cleans 1.43~GB of raw CSV data from Instacart and Amazon Reviews, unifies them into a common recommendation schema, converts them to Apache Parquet with hash partitioning on \texttt{user\_id}, and quantifies CSV vs.\ Parquet efficiency.
-    \item Distributed frequent pattern mining with Spark MLlib FP-Growth across multiple support and confidence thresholds, yielding interpretable supermarket association rules.
-    \item Large-scale matrix factorization with Spark MLlib ALS on 27.94 million combined user-item interactions, evaluated via RMSE and MAE alongside sample top-5 product recommendations.
-    \item Empirical distributed scaling experiments across 1, 2, and 4 Spark workers, analyzing both speedup gains and distributed shuffle bottlenecks.
+    \item A reproducible Spark Standalone cluster (1, 2 or 4 workers) with a Docker Compose alternative, and an ETL pipeline that unifies Instacart and Amazon data into a common interaction schema.
+    \item A like-for-like CSV vs.\ Parquet benchmark and a direct measurement of hash-partition balance and key-level skew.
+    \item FP-Growth with a parameter sweep, holdout validation of the mined rules and aisle-level rules.
+    \item Explicit ALS evaluated against a baseline, and a ranking-based next-basket evaluation of implicit ALS against popularity baselines.
+    \item Repeated scaling experiments analysed with speedup, efficiency, the Karp--Flatt metric~\cite{karp1990} and Spark event-log shuffle statistics.
 \end{itemize}
 
-\section{Dataset Description and Unification}
-To satisfy the project requirement of processing more than 1~GB of real-world e-commerce data while keeping both datasets domain-aligned, we combined two public grocery/retail datasets:
-
+\section{Datasets and Schema Unification}
 \begin{enumerate}
-    \item \textbf{Instacart Market Basket Analysis Dataset~\cite{instacart2017}:} Comprises six relational CSV files (\texttt{orders.csv}, \texttt{order\_products\_\_prior.csv}, \texttt{order\_products\_\_train.csv}, \texttt{products.csv}, \texttt{aisles.csv}, and \texttt{departments.csv}) totaling 680.32~MB. It contains 3,421,083 orders, 33,819,106 order-product rows (prior + train combined), and 49,688 unique grocery products.
-    \item \textbf{Amazon Reviews 2023 --- Grocery \& Gourmet Food~\cite{hou2024amazon}:} The rating-only benchmark CSV (\texttt{user\_id}, \texttt{parent\_asin}, \texttt{rating}, \texttt{timestamp}) totaling 778.88~MB and containing 14,081,170 explicit 1--5 star customer ratings.
+    \item \textbf{Instacart Market Basket Analysis~\cite{instacart2017}:} six relational CSV files (\InstacartCsvMiB{}~MiB) with \InstacartOrders{} orders, \OrderProductRows{} order-product rows and \UniqueProducts{} products. Each order carries an \texttt{eval\_set}: \texttt{prior} for past orders and \texttt{train} for each user's last order.
+    \item \textbf{Amazon Reviews 2023 --- Grocery \& Gourmet Food~\cite{hou2024amazon}:} the 0-core \texttt{rating\_only} CSV (\AmazonCsvMiB{}~MiB, \AmazonRows{} ratings). The data is very sparse: the median user has \AmazonRevPerUserMedian{} rating(s), and \AmazonShareLeTwo{} of users have at most two.
 \end{enumerate}
-
-Together, the raw CSV datasets total \textbf{1,459.20~MB (1.43~GB)}. Table~\ref{tab:dataset_summary} summarizes the dataset statistics after cleaning.
+Together the raw CSV files total \textbf{\RawCsvMiB{}~MiB (\RawCsvGiB{}~GiB)}. Sizes are reported in MiB ($2^{20}$ bytes).
 
 \begin{table}[!t]
 \centering
-\caption{Dataset Summary After Cleaning and Unification}
+\caption{Dataset Summary}
 \label{tab:dataset_summary}
 \begin{tabular}{@{}lr@{}}
 \toprule
 \textbf{Metric} & \textbf{Value} \\
 \midrule
-Instacart raw CSV size & 680.32 MB \\
-Amazon Grocery Reviews raw CSV size & 778.88 MB \\
-\textbf{Total raw CSV size} & \textbf{1,459.20 MB (1.43 GB)} \\
-Converted Parquet size (Snappy) & 330.68 MB \\
+Instacart raw CSV size (MiB) & \InstacartCsvMiB \\
+Amazon raw CSV size (MiB) & \AmazonCsvMiB \\
+\textbf{Total raw CSV size (MiB)} & \textbf{\RawCsvMiB} \\
 \midrule
-Instacart total orders & 3,421,083 \\
-Instacart non-empty baskets (prior + train) & 3,346,083 \\
-Instacart order-product rows & 33,819,106 \\
-Instacart unique products & 49,688 \\
-Amazon review rows & 14,081,170 \\
+Instacart orders & \InstacartOrders \\
+Instacart non-empty baskets & \TotalBaskets \\
+Instacart order-product rows & \OrderProductRows \\
+Instacart products & \UniqueProducts \\
+Amazon ratings (raw rows) & \AmazonRows \\
+Amazon distinct users / items & \AmazonDistinctUsers{} / \AmazonDistinctItems \\
 \midrule
-Unified ALS interactions (\texttt{UNION}) & 27,944,915 \\
-\quad -- Instacart interactions & 13,863,746 (49.6\%) \\
-\quad -- Amazon interactions & 14,081,169 (50.4\%) \\
+Unified ALS interactions & \UnifiedRows \\
+\quad Instacart & \UnifiedInstacartRows{} (\UnifiedInstacartPct) \\
+\quad Amazon & \UnifiedAmazonRows{} (\UnifiedAmazonPct) \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\subsection{Schema Unification Strategy}
-Because Instacart and Amazon Reviews originate from independent platforms with disjoint user and item identifiers, performing an expensive cross-platform \texttt{JOIN} is neither meaningful nor scalable. Instead, we retain the original Instacart basket tables for FP-Growth and convert both sources into a unified interaction schema \texttt{(user\_id, item\_id, interaction, source)} for ALS:
+\subsection{Schema Unification}
+The two sources share no users or items, so a cross-platform \texttt{JOIN} is meaningless. We keep the Instacart basket tables for FP-Growth and map both sources to \texttt{(user\_id, item\_id, interaction, source)} for ALS:
 \begin{itemize}
-    \item \textbf{Instacart Implicit-to-Explicit Score:} For each \texttt{(user\_id, product\_id)} pair, we aggregate total purchase count ($c$) and reorder count ($r$), and compute a bounded 1--5 interaction score matching Amazon's star rating range:
+    \item \textbf{Instacart score.} For a (user, product) pair bought $c$ times, Instacart's \texttt{reordered} flag is 1 for every purchase after the first, so the reorder count is exactly $c-1$ (verified: \ReorderViolations{} violations). Reorders therefore add no information beyond $c$, and the score
     \begin{equation}
-        \text{interaction} = \min\!\big(5.0,\; 1.0 + \ln(1 + c + r)\big).
+        \text{interaction} = \min\!\big(5,\; 1 + \ln(2c)\big)
     \end{equation}
-    \item \textbf{Amazon Star Ratings:} String \texttt{user\_id} and \texttt{parent\_asin} keys are deterministically hashed to positive 32-bit integers via Spark's \texttt{xxhash64} with an offset of $+10{,}000{,}000$ to eliminate ID collisions with Instacart. Valid ratings in $[1.0, 5.0]$ are kept directly.
-    \item \textbf{Union and Partitioning:} Both tables are merged with \texttt{unionByName} into 27,944,915 rows (almost evenly split at 49.6\% Instacart and 50.4\% Amazon) and hash-partitioned using \texttt{repartition(16, "user\_id")}.
+    is a log-compressed purchase count on Amazon's 1--5 scale. It takes the discrete values 1.69, 2.39, 2.79, \ldots{} and is concentrated at its low end.
+    \item \textbf{Amazon IDs.} String user and item IDs are mapped to dense, collision-free integers with \texttt{zipWithIndex}, offset by $10^7$. A hash of the form \texttt{abs(xxhash64(id)) mod 5$\cdot$10$^7$} would merge \AmazonHashUserCollisions{} user IDs and \AmazonHashItemCollisions{} item IDs (birthday paradox). Repeated ratings of the same (user, item) pair are averaged (\AmazonDupMerged{} rows merged), which also prevents the same pair from appearing in both the training and the test split.
+    \item \textbf{Union.} Both tables are merged with \texttt{unionByName} and hash-partitioned with \texttt{repartition(\NumHashPartitions, "user\_id")}.
 \end{itemize}
 
-\section{System Architecture, Parquet, and Partitioning}
+\section{System Architecture, Storage and Partitioning}
 \subsection{Cluster Setup}
-Rather than introducing the administrative overhead of a full Hadoop HDFS deployment on a local workstation, we use a shared local directory (\texttt{/data}) accessible by all Spark nodes---matching the architecture reported in our progress report. We provide a Docker Compose specification (\texttt{docker-compose.yml}) using the official \texttt{apache/spark:3.5.5-python3} image with one Spark Master (Web UI on port 8080, RPC on port 7077) and scalable Spark Workers (\texttt{--scale spark-worker=1|2|4}). All experiments reported in this paper were executed on a 20-thread, 15~GB RAM Linux workstation running a real multi-JVM Apache Spark 3.5.5 Standalone cluster (1 Master + 1, 2, or 4 Worker JVMs, each pinned to 2 CPU cores and 2~GB RAM, with \texttt{spark.executor.memory=1800m} and \texttt{spark.driver.memory=3g}). Fig.~\ref{fig:spark_ui} shows the live Spark Master Web UI with two registered worker nodes (4 total cores and 4.0~GiB total memory).
+Instead of a full HDFS deployment on one workstation, all nodes share a local \texttt{/data} directory. All experiments ran on a 20-thread, 15~GB Linux workstation hosting a Spark 3.5.5 Standalone cluster: 1 master plus 1, 2 or 4 worker JVMs with 2 cores and 2~GB each (\texttt{spark.executor.memory=1800m}, \texttt{spark.driver.memory=3g}). A Docker Compose definition with a custom image (Spark plus pandas) is provided as an alternative deployment. The reported numbers come from the Standalone cluster.
 
 \begin{figure}[!t]
 \centering
 \includegraphics[width=\columnwidth]{figures/spark_ui.jpg}
-\caption{Apache Spark 3.5.5 Master Web UI (\texttt{http://127.0.0.1:8080}) confirming two live Spark workers registered with 2 cores and 2.0~GiB RAM each (4 cores and 4.0~GiB total).}
+\caption{Spark Master Web UI with two registered workers (2 cores, 2~GiB each).}
 \label{fig:spark_ui}
 \end{figure}
 
-\subsection{CSV vs.\ Parquet Efficiency and Load Balance}
-Converting raw CSV files into columnar Apache Parquet format (Snappy compression) yielded dramatic improvements in both disk footprint and query speed (Table~\ref{tab:csv_parquet} and Fig.~\ref{fig:csv_parquet}).
+\subsection{CSV vs.\ Parquet: a Like-for-Like Comparison}
+Each raw CSV file is converted \emph{one-to-one} to Snappy-compressed Parquet (same rows, all columns, identical types). The same query is then timed on both formats: \BenchRepeats{} repetitions after a discarded warm-up, reporting the median and standard deviation (Table~\ref{tab:csv_parquet}, Fig.~\ref{fig:csv_parquet}). Over the three tables, Parquet is \FmtCompression{} smaller, counts rows \FmtCountSpeedup{} faster and answers the aggregate queries \FmtAggSpeedup{} faster (\FmtCsvAggSec{}~s vs.\ \FmtPqAggSec{}~s). The gain comes from column pruning and from typed binary storage, which avoids text parsing and casting.
 
-\begin{table}[!t]
+The \emph{pipeline-level} footprint is a different quantity. It shrinks from \RawCsvMiB{}~MiB of raw CSV to \ProcessedPqMiB{}~MiB of processed tables (\PipelineReduction{}), but this figure also includes aggregation (order-product rows become user--item pairs) and dropped columns (e.g.\ the Amazon timestamp). We therefore do not attribute it to the file format.
+
+\begin{table*}[!t]
 \centering
-\caption{Raw CSV vs.\ Apache Parquet Performance (2 Workers, 4 Cores)}
+\caption{Like-for-Like CSV vs.\ Parquet (1:1 Conversion, Median $\pm$ Std over \BenchRepeats{} Runs, 2 Workers)}
 \label{tab:csv_parquet}
-\begin{tabular}{@{}lrrr@{}}
+\begin{tabular}{@{}lrrrrrr@{}}
 \toprule
-\textbf{Benchmark Metric} & \textbf{Raw CSV} & \textbf{Parquet} & \textbf{Gain} \\
+\textbf{Table} & \textbf{CSV (MiB)} & \textbf{Parquet (MiB)} & \textbf{Size gain} & \textbf{CSV agg.\ (s)} & \textbf{Parquet agg.\ (s)} & \textbf{Speedup} \\
 \midrule
-Total Disk Storage (MB) & 1,459.20 & 330.68 & 4.41$\times$ smaller \\
-Row Count Scan Time (s) & 2.972 & 0.552 & 5.38$\times$ faster \\
-Analytical Agg.\ Scan (s) & 9.760 & 0.604 & 16.17$\times$ faster \\
+\input{generated/tab_format}
 \bottomrule
 \end{tabular}
-\end{table}
+\end{table*}
 
 \begin{figure}[!t]
 \centering
 \includegraphics[width=\columnwidth]{figures/csv_vs_parquet.png}
-\caption{Comparison of raw CSV and Snappy-compressed Apache Parquet in terms of total storage footprint (4.41$\times$ compression) and analytical aggregation scan time (16.17$\times$ faster due to columnar pruning and binary encoding).}
+\caption{Like-for-like storage size and aggregate query time per table.}
 \label{fig:csv_parquet}
 \end{figure}
 
-The 16.17$\times$ speedup during analytical scans (summing \texttt{reordered} and averaging \texttt{interaction}) stems from two Parquet properties: (1) \textit{column pruning}, which skips reading unused columns completely, and (2) \textit{binary typed storage}, which avoids repeated UTF-8 text parsing and string-to-number casting.
+\subsection{Partition Balance and Key Skew}
+We measure the balance of \texttt{repartition(\NumHashPartitions, "user\_id")} directly on the repartitioned data \emph{before} writing it (Fig.~\ref{fig:partition_balance}). The max/min row ratio across the \NumHashPartitions{} hash partitions is \textbf{\HashSkew}. This measurement must be taken before writing: once the data is read back, Spark re-splits Parquet input by bytes and core count (\NumReadSplits{} read splits, max/min \ReadSplitSkew), and that ratio is balanced by construction whatever the hash quality. Hashing balances keys, not rows. The heaviest 1\% of users hold \TopOnePctShare{} of all rows (largest single user: \MaxRowsUser{} rows), and this is the residual skew to watch.
 
-To verify that our hash partitioning strategy (\texttt{repartition(16, "user\_id")}) prevents straggler tasks caused by data skew, we inspected the row distribution across partitions when Spark read the unified Parquet table on the 4-core cluster (Fig.~\ref{fig:partition_balance}). All partitions contained between 6.98M and 7.01M rows, yielding a max-to-min ratio of \textbf{1.004} (less than 0.4\% imbalance), confirming uniform workload distribution.
+The on-disk partitioning is not preserved as metadata by a plain \texttt{write.parquet}. FP-Growth groups by \texttt{order\_id} and ALS builds its own user/item blocks, so both re-shuffle anyway. The \texttt{user\_id} layout therefore balances the write tasks but gives the downstream algorithms no measurable benefit. Persisting it would require bucketing (\texttt{bucketBy}) with a metastore.
 
 \begin{figure}[!t]
 \centering
 \includegraphics[width=\columnwidth]{figures/partition_balance.png}
-\caption{Row distribution across Spark read partitions for the 27.94M-row unified Parquet dataset hash-partitioned by \texttt{user\_id}. The max/min ratio of 1.004 confirms balanced load without data skew.}
+\caption{Rows per hash partition of the unified table, measured before writing.}
 \label{fig:partition_balance}
 \end{figure}
 
 \section{Market Basket Analysis (FP-Growth)}
-We implemented distributed frequent pattern mining using Spark MLlib's Parallel FP-Growth algorithm~\cite{han2000mining,li2008pfp} on the cleaned Instacart Parquet tables. Orders were grouped by \texttt{order\_id} using \texttt{collect\_set("product\_id")} to construct 3,346,083 unique shopping baskets. Running FP-Growth over compact integer \texttt{product\_id} values rather than raw product name strings significantly reduced memory overhead and shuffle payload size; item identifiers were mapped back to human-readable names only for the final top itemsets and rules.
+We use Spark MLlib's parallel FP-Growth~\cite{han2000mining,li2008pfp} on baskets built with \texttt{collect\_set("product\_id")}. Integer IDs keep the shuffle payload small. Names are joined back only for reporting.
 
-\subsection{Hyperparameter Sensitivity}
-We evaluated four combinations of \texttt{minSupport} and \texttt{minConfidence} on the 2-worker cluster. As summarized in Table~\ref{tab:fp_exp}, lowering \texttt{minSupport} from 0.015 to 0.005 increases the number of frequent itemsets from 69 to 328 and expands discovered association rules from 6 to 37, while increasing runtime from 50.6~s to 230.9~s due to deeper conditional FP-tree construction. Tightening \texttt{minConfidence} from 0.20 to 0.30 at \texttt{minSupport}=0.005 leaves frequent itemset generation unchanged (328 itemsets, $\approx$228~s) but filters the output down to the 5 highest-confidence rules.
+\subsection{Parameter Sweep}
+Lowering \texttt{minSupport} from 0.015 to 0.005 increases the number of frequent itemsets from \SweepItemsetsLow{} to \SweepItemsetsHigh{} and the runtime from \SweepSecLow{}~s to \SweepSecHigh{}~s (Table~\ref{tab:fp_exp}). Raising \texttt{minConfidence} only filters the final rules and leaves the cost of itemset mining unchanged. The main configuration (\texttt{minSupport}=\MainMinSup, \texttt{minConfidence}=\MainMinConf) was fixed in advance; it was not selected by a criterion.
 
 \begin{table}[!t]
 \centering
-\caption{FP-Growth Parameter Experiments on 3.35M Instacart Baskets (2 Workers)}
+\caption{FP-Growth Parameter Sweep on \TotalBaskets{} Baskets (2 Workers)}
 \label{tab:fp_exp}
 \begin{tabular}{@{}rrrrr@{}}
 \toprule
-\textbf{minSupport} & \textbf{minConf} & \textbf{Freq.\ Itemsets} & \textbf{Rules} & \textbf{Time (s)} \\
+\textbf{minSupport} & \textbf{minConf} & \textbf{Itemsets} & \textbf{Rules} & \textbf{Time (s)} \\
 \midrule
-0.015 & 0.20 & 69 & 6 & 50.64 \\
-0.010 & 0.20 & 116 & 11 & 91.57 \\
-\textbf{0.005} & \textbf{0.20} & \textbf{328} & \textbf{37} & \textbf{230.92} \\
-0.005 & 0.30 & 328 & 5 & 227.71 \\
+\input{generated/tab_fp_exp}
 \bottomrule
 \end{tabular}
 \end{table}
 
-\subsection{Discovered Supermarket Association Rules}
-The most frequent single items across all 3.35 million baskets are \textit{Banana} (14.68\% support), \textit{Bag of Organic Bananas} (11.80\%), \textit{Organic Strawberries} (8.24\%), \textit{Organic Baby Spinach} (7.52\%), and \textit{Organic Hass Avocado} (6.60\%).
-
-Table~\ref{tab:top_rules} and Fig.~\ref{fig:fp_rules} present the strongest association rules discovered at \texttt{minSupport}=0.005 and \texttt{minConfidence}=0.20, ranked by \textit{lift}:
+\subsection{Discovered Rules}
+The most frequent single item is \textit{\TopItemName} (support \TopItemSupport). Table~\ref{tab:top_rules} lists the strongest rules by lift,
 \begin{equation}
-    \text{Lift}(A \Rightarrow B) = \frac{P(B \mid A)}{P(B)} = \frac{\text{Confidence}(A \Rightarrow B)}{\text{Support}(B)}.
+    \text{Lift}(A \Rightarrow B) = \frac{\text{Confidence}(A \Rightarrow B)}{\text{Support}(B)}.
 \end{equation}
+Recipe-driven pairs stand out: \textit{\FirstRuleAnte}~$\rightarrow$~\textit{\FirstRuleCons} (lift \FirstRuleLift) and \textit{\SecondRuleAnte}~$\rightarrow$~\textit{\SecondRuleCons} (lift \SecondRuleLift). The highest-confidence rule is \textit{\TopConfRuleAnte}~$\rightarrow$~\textit{\TopConfRuleCons} (\TopConfRuleConf).
+
+Two qualifications apply. First, all \RulesTotal{} rules map one product to one product, and \RulesBananaCons{} of them have a banana product as consequent. This reflects how popular bananas are more than any specific affinity. Second, among rules with an organic antecedent, \OrgOrgShare{} have an organic consequent, compared with \NonOrgOrgShare{} for non-organic antecedents. Organic co-purchasing is therefore real but partly driven by one item, \textit{Bag of Organic Bananas}; we do not claim it is ``overwhelming''.
 
 \begin{table}[!t]
 \centering
-\caption{Top 10 Association Rules Ranked by Lift (minSup=0.005, minConf=0.20)}
+\caption{Top 10 Rules by Lift (minSupport=\MainMinSup, minConfidence=\MainMinConf)}
 \label{tab:top_rules}
 \scriptsize
-\begin{tabular}{@{}p{2.35cm}p{2.25cm}rrr@{}}
+\begin{tabular}{@{}p{2.3cm}p{2.2cm}rrr@{}}
 \toprule
 \textbf{Antecedent} & \textbf{Consequent} & \textbf{Sup.} & \textbf{Conf.} & \textbf{Lift} \\
 \midrule
-Organic Cilantro & Limes & 0.0056 & 0.254 & \textbf{5.80} \\
-Organic Garlic & Organic Yellow Onion & 0.0069 & 0.201 & \textbf{5.72} \\
-Organic Lemon & Organic Hass Avocado & 0.0066 & 0.241 & 3.66 \\
-Organic Cucumber & Organic Hass Avocado & 0.0055 & 0.215 & 3.26 \\
-Organic Raspberries & Organic Strawberries & 0.0106 & 0.249 & 3.03 \\
-Organic Blueberries & Organic Strawberries & 0.0075 & 0.238 & 2.89 \\
-Org.\ Large Fuji Apple & Bag of Org.\ Bananas & 0.0073 & 0.312 & 2.64 \\
-Organic Fuji Apple & Banana & 0.0105 & \textbf{0.378} & 2.58 \\
-Organic Raspberries & Bag of Org.\ Bananas & 0.0126 & 0.297 & 2.51 \\
-Organic Cucumber & Organic Strawberries & 0.0053 & 0.207 & 2.51 \\
+\input{generated/tab_rules}
 \bottomrule
 \end{tabular}
 \end{table}
@@ -201,126 +195,160 @@ Organic Cucumber & Organic Strawberries & 0.0053 & 0.207 & 2.51 \\
 \begin{figure}[!t]
 \centering
 \includegraphics[width=\columnwidth]{figures/fpgrowth_rules.png}
-\caption{Top 10 supermarket association rules discovered by Spark MLlib FP-Growth ranked by lift, annotated with lift and confidence values.}
+\caption{Top 10 association rules by lift.}
 \label{fig:fp_rules}
 \end{figure}
 
-The rules exhibit clear real-world culinary and purchasing patterns:
-\begin{itemize}
-    \item \textbf{Recipe-driven pairings:} Customers purchasing \textit{Organic Cilantro} are 5.80$\times$ more likely to also buy \textit{Limes}, while buyers of \textit{Organic Garlic} are 5.72$\times$ more likely to buy \textit{Organic Yellow Onion}.
-    \item \textbf{Organic affinity:} Shoppers who buy organic produce (\textit{Organic Raspberries}, \textit{Organic Blueberries}, \textit{Organic Lemon}) overwhelmingly co-purchase other organic items rather than conventional equivalents.
-    \item \textbf{High-confidence staples:} \textit{Organic Fuji Apple} $\rightarrow$ \textit{Banana} reaches 37.8\% confidence, making it an ideal cross-sell prompt at checkout.
-\end{itemize}
+\subsection{Holdout Validation and Aisle-Level Rules}
+To check that rules generalise, we re-mine them on \texttt{prior} orders only and evaluate them on the \HoldoutBaskets{} last (\texttt{train}) orders, which the miner has never seen. Of the \PriorRules{} rules, \HoldoutLiftGtOne{} keep a holdout lift above 1. The median lift is \MedTrainLift{} on the mining data and \MedHoldoutLift{} on the holdout; the median confidence is \MedTrainConf{} and \MedHoldoutConf{} respectively (Table~\ref{tab:holdout}).
 
-\section{Collaborative Filtering Recommendation (ALS)}
-To provide personalized product recommendations beyond global basket rules, we trained Spark MLlib's distributed Alternating Least Squares (ALS) matrix factorization model~\cite{zhou2008als} on the unified 27,944,915-row dataset.
+Mining on aisles instead of products (\texttt{minSupport}=\AisleMinSup, \texttt{minConfidence}=\AisleMinConf) yields \AisleItemsets{} frequent itemsets and \AisleRules{} rules, with antecedents of up to \AisleMaxAnte{} aisles (Table~\ref{tab:aisle}). These are more general patterns that are not dominated by single best-sellers.
 
-\subsection{Training Setup and Evaluation}
-The unified dataset was randomly split into 80\% training (22,354,750 rows) and 20\% test (5,590,165 rows) with \texttt{seed=42}. We configured ALS with latent factor dimension \texttt{rank=10}, \texttt{maxIter=10}, L2 regularization \texttt{regParam=0.1}, \texttt{nonnegative=True}, 16 user/item factor blocks, and \texttt{coldStartStrategy="drop"} so unseen test users or items do not produce \texttt{NaN} errors during evaluation.
-
-On the 2-worker cluster, ALS completed 10 full iterations over 22.35 million training interactions in \textbf{92.28~seconds}, and evaluated 4,635,273 non-cold-start test pairs in \textbf{16.05~seconds}. Table~\ref{tab:als_metrics} reports the resulting accuracy metrics.
+\begin{table*}[!t]
+\centering
+\caption{Rules Mined on Prior Orders, Evaluated on Each User's Last Order}
+\label{tab:holdout}
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+\textbf{Antecedent} & \textbf{Consequent} & \textbf{Lift (mined)} & \textbf{Lift (holdout)} & \textbf{Conf.\ (mined)} & \textbf{Conf.\ (holdout)} \\
+\midrule
+\input{generated/tab_holdout}
+\bottomrule
+\end{tabular}
+\end{table*}
 
 \begin{table}[!t]
 \centering
-\caption{ALS Model Evaluation Metrics (80/20 Split, rank=10, maxIter=10)}
-\label{tab:als_metrics}
-\begin{tabular}{@{}lr@{}}
+\caption{Top Aisle-Level Rules by Lift}
+\label{tab:aisle}
+\scriptsize
+\begin{tabular}{@{}p{3.0cm}p{2.4cm}rr@{}}
 \toprule
-\textbf{Evaluation Metric} & \textbf{Value} \\
+\textbf{Antecedent aisles} & \textbf{Consequent} & \textbf{Conf.} & \textbf{Lift} \\
 \midrule
-Training interactions (80\%) & 22,354,750 \\
-Test interactions evaluated (non-cold-start) & 4,635,273 \\
-Training time (2 workers) & 92.28 s \\
-\midrule
-\textbf{Overall Test RMSE} & \textbf{1.2386} \\
-Overall Test MAE & 0.8675 \\
-Instacart Subset RMSE & \textbf{0.6562} \\
-Amazon Subset RMSE & 1.7828 \\
+\input{generated/tab_aisle}
 \bottomrule
 \end{tabular}
 \end{table}
 
-Breaking down RMSE by data source reveals a classic collaborative filtering insight: the Instacart subset achieves a low RMSE of \textbf{0.6562} because supermarket shoppers generate dense, repeated purchase histories across 49,688 products. In contrast, the Amazon 0-core review subset exhibits much higher sparsity (many users have only 1--2 reviews across hundreds of thousands of ASINs), resulting in a higher RMSE of \textbf{1.7828} and bringing the combined test RMSE to \textbf{1.2386} (MAE = 0.8675).
+\section{Collaborative Filtering (ALS)}
+\subsection{Explicit ALS and Rating Error}
+Explicit ALS~\cite{zhou2008als} (\texttt{rank}=10, \texttt{maxIter}=10, \texttt{regParam}=0.1, non-negative, \texttt{coldStartStrategy="drop"}) is trained on a random 80\% of the unified interactions (\AlsTrainRows{} rows) in \AlsTrainSec{}~s and evaluated on the remaining 20\% (\AlsEvalRows{} non-cold-start rows evaluated in \AlsEvalSec{}~s).
 
-\subsection{Sample Top-5 Personalized Recommendations}
-To demonstrate end-to-end recommendation output, we selected active Instacart users, excluded products they had already purchased via a Spark \texttt{left\_anti} join, scored remaining Instacart catalog products with the trained ALS model, and extracted the top-5 recommendations per user. Table~\ref{tab:sample_recs} shows sample recommendations for three users.
+RMSE is only meaningful relative to a reference. We therefore report a baseline that predicts the per-source training mean, evaluated on the same rows, together with the standard deviation of the target (Table~\ref{tab:als_metrics}). Two caveats apply. The Instacart target is a narrow, discrete transform of the purchase count (std \StdInstacart), so a low Instacart RMSE partly reflects the target and not only the model. On Amazon, cold-start filtering removes \ColdDropAmazon{} of the test rows (Instacart: \ColdDropInstacart), mostly users with a single rating, so the evaluated subset is easier than the full population.
 
 \begin{table}[!t]
 \centering
-\caption{Sample Top-5 Unseen Instacart Product Recommendations from ALS}
+\caption{Explicit ALS vs.\ Mean-Rating Baseline (Same Evaluated Rows)}
+\label{tab:als_metrics}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+ & \textbf{Overall} & \textbf{Instacart} & \textbf{Amazon} \\
+\midrule
+ALS RMSE & \RmseOverall & \RmseInstacart & \RmseAmazon \\
+Baseline RMSE & \RmseBaseOverall & \RmseBaseInstacart & \RmseBaseAmazon \\
+RMSE gain over baseline (\%) & -- & \RmseGainInstacart & \RmseGainAmazon \\
+Target std & -- & \StdInstacart & \StdAmazon \\
+Cold-start dropped & -- & \ColdDropInstacart & \ColdDropAmazon \\
+\midrule
+ALS MAE & \MaeOverall & & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Recommendation Diversity}
+We score all unseen Instacart products for \CovUsers{} random users and take each user's top 5. With all \UniqueProducts{} products as candidates, the lists contain only \CovUnfDistinct{} distinct products (mean pairwise Jaccard overlap \CovUnfJaccard). This is consistent with products that a few customers buy very often being pushed into everyone's top 5. Restricting candidates to products with at least \MinItemBuyers{} distinct buyers (\CovFiltEligible{} products) yields \CovFiltDistinct{} distinct products (Jaccard \CovFiltJaccard). Table~\ref{tab:sample_recs} shows filtered lists for users drawn from light, medium and heavy activity terciles.
+
+\begin{table}[!t]
+\centering
+\caption{Sample Top-5 Recommendations (Candidates with $\geq$\MinItemBuyers{} Buyers)}
 \label{tab:sample_recs}
 \scriptsize
-\begin{tabular}{@{}rclr@{}}
+\begin{tabular}{@{}lclr@{}}
 \toprule
-\textbf{User ID} & \textbf{Rank} & \textbf{Recommended Product} & \textbf{Pred.} \\
+\textbf{User (activity)} & \textbf{Rank} & \textbf{Product} & \textbf{Pred.} \\
 \midrule
-31310 & 1 & Orange Energy Shots & 4.343 \\
-31310 & 2 & Pure Zero & 3.954 \\
-31310 & 3 & Resin IIPA & 3.765 \\
-31310 & 4 & Bean Cheese XXL Burrito & 3.738 \\
-31310 & 5 & Zero Peach Nutrient Enhanced Water & 3.725 \\
-\midrule
-152144 & 1 & Orange Energy Shots & 3.873 \\
-152144 & 2 & Pure Zero & 3.659 \\
-152144 & 3 & Bean Cheese XXL Burrito & 3.503 \\
-152144 & 4 & Zero Peach Nutrient Enhanced Water & 3.463 \\
-152144 & 5 & Resin IIPA & 3.445 \\
-\midrule
-182401 & 1 & Orange Energy Shots & 4.509 \\
-182401 & 2 & Pure Zero & 4.267 \\
-182401 & 3 & Very Rare Blended Scotch Whisky & 4.132 \\
-182401 & 4 & Resin IIPA & 4.080 \\
-182401 & 5 & Chocolate Brownie Mochi & 4.036 \\
+\input{generated/tab_recs}
 \bottomrule
 \end{tabular}
 \end{table}
 
-Notice that items with very high repeat-purchase scores (such as \textit{Orange Energy Shots} and \textit{Pure Zero}) appear strongly across users, while user-specific preferences surface in distinct rankings and specialty items (e.g., \textit{Very Rare Blended Scotch Whisky} and \textit{Chocolate Brownie Mochi} for User 182401).
-
-\section{Distributed Performance and Speed-up Evaluation}
-To quantify the benefit of distributed Spark processing, we executed a standardized end-to-end benchmark workload---FP-Growth (\texttt{minSupport=0.010}, \texttt{minConfidence=0.20}) on all 3.35M Instacart baskets followed by ALS (\texttt{rank=10}, \texttt{maxIter=5}) training and RMSE evaluation on all 27.94M unified interactions---across \textbf{1, 2, and 4 Spark workers}. Each worker was allocated identical resources (2 CPU cores and 2~GB RAM), scaling total cluster capacity from 2 to 4 to 8 cores.
-
-Table~\ref{tab:benchmarks} and Fig.~\ref{fig:speedup} summarize the measured runtimes and speedup ratios ($S_p = T_1 / T_p$).
+\subsection{Next-Basket Recommendation as a Ranking Task}
+\label{sec:ranking}
+Recommendation quality is a ranking question: does the model put the products a user will actually buy at the top? We use Instacart's own temporal split. Models are trained on \texttt{prior} purchase counts and, for \RankEvalUsers{} random users, rank products for the user's last (\texttt{train}) order. We report Precision, Recall, NDCG and MAP at $K=\RankK$ with Spark's \texttt{RankingEvaluator} (Table~\ref{tab:ranking}). We compare implicit-feedback ALS~\cite{hu2008implicit} (\texttt{implicitPrefs=True} on raw purchase counts) with the explicit configuration above and with two baselines. \emph{Global popularity} recommends the best-sellers to everyone. \emph{Personal popularity} recommends each user's own most-purchased products, which is a strong reference because most products in a next basket are reorders. Previously bought products are deliberately \emph{not} excluded here.
 
 \begin{table}[!t]
 \centering
-\caption{Distributed Scaling Benchmark Across 1, 2, and 4 Spark Workers}
-\label{tab:benchmarks}
+\caption{Next-Basket Ranking Quality at $K=\RankK$ (\RankEvalUsers{} Users)}
+\label{tab:ranking}
 \scriptsize
-\begin{tabular}{@{}rrrrrrr@{}}
+\begin{tabular}{@{}lrrrrr@{}}
 \toprule
-\textbf{Workers} & \textbf{Cores} & \textbf{FP-Growth} & \textbf{ALS} & \textbf{Total} & \textbf{ALS} & \textbf{Total} \\
- & & \textbf{(s)} & \textbf{(s)} & \textbf{(s)} & \textbf{Speedup} & \textbf{Speedup} \\
+\textbf{Model} & \textbf{P@K} & \textbf{R@K} & \textbf{NDCG@K} & \textbf{MAP@K} & \textbf{Items} \\
 \midrule
-1 & 2 & 87.73 & 110.99 & 198.72 & 1.00$\times$ & 1.00$\times$ \\
-2 & 4 & \textbf{60.00} & 74.59 & \textbf{134.60} & 1.49$\times$ & \textbf{1.48$\times$} \\
-4 & 8 & 75.39 & \textbf{66.70} & 142.10 & \textbf{1.66$\times$} & 1.40$\times$ \\
+\input{generated/tab_ranking}
 \bottomrule
 \end{tabular}
 \end{table}
+
+\section{Distributed Performance and Speed-up}
+\subsection{Methodology}
+The benchmark workload is FP-Growth (\texttt{minSupport}=0.010) on all baskets followed by ALS (\texttt{maxIter}=5) training and RMSE on the unified table. It is executed on 1, 2 and 4 workers (2 cores and 2~GB each), \BenchRuns{} times per worker count, in a shuffled order per repetition to avoid systematic cache-warming effects. We report the mean $\pm$ standard deviation, speedup $S_p=T_1/T_p$, efficiency $S_p/p$ and the Karp--Flatt serial fraction~\cite{karp1990}
+\begin{equation}
+    e_p = \frac{1/S_p - 1/p}{1 - 1/p}.
+\end{equation}
+Under Amdahl's law~\cite{amdahl1967} $e_p$ is constant. If $e_p$ grows with $p$, the parallel overhead itself (communication, coordination) increases with the worker count. FP-Growth and ALS run in separate Spark job groups, and we aggregate shuffle volume, shuffle fetch wait and GC time per stage from the Spark event logs.
+
+\begin{table*}[!t]
+\centering
+\caption{Scaling Benchmark (Mean $\pm$ Std over \BenchRuns{} Runs; Karp--Flatt $e_p$ per Stage)}
+\label{tab:benchmarks}
+\begin{tabular}{@{}rrrrrrrrrr@{}}
+\toprule
+\textbf{Workers} & \textbf{Cores} & \textbf{FP-Growth (s)} & \textbf{ALS (s)} & \textbf{Total (s)} & \textbf{FP $S_p$} & \textbf{ALS $S_p$} & \textbf{Total $S_p$} & \textbf{FP $e_p$} & \textbf{ALS $e_p$} \\
+\midrule
+\input{generated/tab_bench}
+\bottomrule
+\end{tabular}
+\end{table*}
 
 \begin{figure}[!t]
 \centering
 \includegraphics[width=\columnwidth]{figures/speedup_benchmark.png}
-\caption{Distributed scaling results across 1, 2, and 4 Spark workers (2 cores, 2~GB RAM each). Left: stacked execution time by pipeline stage. Right: measured speedup curves for ALS and the total pipeline compared against ideal linear scaling.}
+\caption{Execution time by stage and per-stage speedup for 1, 2 and 4 workers.}
 \label{fig:speedup}
 \end{figure}
 
-The scaling results reveal two clear distributed-systems behaviors:
-\begin{enumerate}
-    \item \textbf{Strong Parallelism from 1 to 2 Workers:} Doubling cluster size from 1 worker (2 cores) to 2 workers (4 cores) cuts total runtime from 198.72~s down to 134.60~s (\textbf{1.48$\times$ overall speedup}, 74\% parallel efficiency), with both FP-Growth (1.46$\times$) and ALS (1.49$\times$) scaling almost identically.
-    \item \textbf{Divergent Scaling at 4 Workers (Amdahl's Law \& Shuffle Overhead):} Scaling from 2 to 4 workers (8 cores) continues to accelerate compute-heavy ALS matrix factorization from 74.59~s to 66.70~s (\textbf{1.66$\times$ speedup over 1 worker}). However, FP-Growth regresses slightly from 60.00~s to 75.39~s because distributing conditional FP-tree shuffles across four separate worker JVMs sharing a single physical host's disk I/O and loopback network introduces serialization and coordination overhead that outweighs computation for 116 frequent items. In a true multi-machine cluster with independent disks and network interfaces, 4-worker speedup would scale further.
-\end{enumerate}
+\subsection{Results}
+From 1 to 2 workers the total time drops to \TotalTwo{}~s (speedup \SpeedupTotalTwo, efficiency \EffTotalTwo). At 4 workers the stages diverge. ALS, which is compute-bound and works on independent user/item blocks, reaches \SpeedupAlsFour{}. FP-Growth reaches only \SpeedupFpFour{}, so the total speedup is \SpeedupTotalFour{}. The Karp--Flatt fraction of FP-Growth moves from \KfFpTwo{} at 2 workers to \KfFpFour{} at 4 (ALS: \KfAlsTwo{} to \KfAlsFour). The event logs (Table~\ref{tab:stage}) show the corresponding change in shuffle fetch wait and GC time. All workers share one host's disk, memory bandwidth and loopback network, and four 2~GB workers plus a 3~GB driver use 11 of the 15~GB of RAM. Whether separate machines would scale further is a hypothesis we have not tested.
+
+\begin{table}[!t]
+\centering
+\caption{Per-Stage Event-Log Metrics (Mean over Runs)}
+\label{tab:stage}
+\scriptsize
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{Stage} & \textbf{Workers} & \textbf{Shuffle (MB)} & \textbf{Fetch wait (s)} & \textbf{GC (s)} & \textbf{Spill (MB)} \\
+\midrule
+\input{generated/tab_stage}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Single-Node Baseline}
+\label{sec:single}
+For reference, a plain Pandas script with compact integer types loads the \SnRowsM{} order-product rows in \SnLoadSec{}~s into \SnFrameMiB{}~MiB (peak process memory \SnPeakMiB{}~MiB) and derives all \SnRules{} one-to-one rules by exact frequent-pair counting in \SnTotalSec{}~s end-to-end. This also independently confirms the Spark FP-Growth rules. The one-hot basket matrix that generic FP-Growth implementations take as input would need about \SnOneHotGiB{}~GiB even as booleans. Spark's advantage on this dataset is therefore architectural (no dense encoding, horizontal scaling), not that the raw data would not fit into memory.
 
 \section{Conclusion and Future Work}
-In this project, we built and benchmarked a complete Big Data market basket and recommendation system using Apache Spark on 1.43~GB of real-world e-commerce data. Converting raw CSVs into hash-partitioned Apache Parquet reduced storage by 4.41$\times$, accelerated analytical scans by 16.17$\times$, and achieved balanced partitioning with a max/min skew ratio of 1.004. Spark MLlib FP-Growth uncovered intuitive grocery association rules with lift up to 5.80 across 3.35 million baskets, while Spark MLlib ALS trained over 27.94 million unified interactions in 92.3~s with an Instacart RMSE of 0.6562 and overall RMSE of 1.2386. Finally, multi-worker benchmarks confirmed tangible distributed speedups (up to 1.66$\times$ for ALS and 1.48$\times$ end-to-end) while highlighting the practical trade-off between parallelism and shuffle overhead on local clusters.
+We built a reproducible Spark pipeline over \RawCsvGiB{}~GiB of grocery data and measured each of its claims directly. Parquet is \FmtCompression{} smaller and answers aggregate queries \FmtAggSpeedup{} faster than CSV in a like-for-like test. Hash partitioning on \texttt{user\_id} is balanced (max/min \HashSkew), with the top 1\% of users holding \TopOnePctShare{} of rows. FP-Growth rules are interpretable and can be checked on unseen baskets. Explicit ALS should be judged against a baseline and, more importantly, with ranking metrics on a temporal split. On a single host, scaling beyond two workers is bounded by parallel overhead, which the Karp--Flatt metric and the event-log statistics quantify.
 
-For future work, we plan to (1) incorporate implicit-feedback ALS (\texttt{implicitPrefs=True}) with popularity debiasing to diversify top-5 recommendations, (2) perform automated hyperparameter grid search with \texttt{CrossValidator}, and (3) deploy the same Dockerized cluster across multiple physical cloud nodes to eliminate single-host I/O contention.
+Future work: (1) a multi-machine deployment and a weak-scaling study (data per worker held constant), (2) tuning \texttt{spark.sql.shuffle.partitions}, broadcast joins and Adaptive Query Execution against the measured shuffle cost, (3) a hyperparameter search for implicit ALS with \texttt{TrainValidationSplit}, and (4) a hybrid recommender that combines basket rules with ALS scores.
 
-\begin{thebibliography}{9}
+\begin{thebibliography}{99}
 
 \bibitem{zaharia2016spark}
-M.~Zaharia, R.~S. Xin, P.~Wendell, T.~Das, M.~Armbrust, A.~Dave, X.~Meng, J.~Rosen, S.~Venkataraman, M.~J. Franklin, A.~Ghodsi, J.~Gonzalez, S.~Shenker, and I.~Stoica, ``Apache Spark: A unified engine for big data processing,'' \textit{Communications of the ACM}, vol.~59, no.~11, pp.~56--65, 2016.
+M.~Zaharia \textit{et~al.}, ``Apache Spark: A unified engine for big data processing,'' \textit{Communications of the ACM}, vol.~59, no.~11, pp.~56--65, 2016.
 
 \bibitem{han2000mining}
 J.~Han, J.~Pei, and Y.~Yin, ``Mining frequent patterns without candidate generation,'' in \textit{Proc.\ ACM SIGMOD Int.\ Conf.\ Management of Data}, 2000, pp.~1--12.
@@ -330,6 +358,15 @@ H.~Li, Y.~Wang, D.~Zhang, M.~Zhang, and E.~Y. Chang, ``PFP: Parallel FP-Growth f
 
 \bibitem{zhou2008als}
 Y.~Zhou, D.~Wilkinson, R.~Schreiber, and R.~Pan, ``Large-scale parallel collaborative filtering for the Netflix Prize,'' in \textit{Proc.\ 4th Int.\ Conf.\ Algorithmic Aspects in Information and Management (AAIM)}, 2008, pp.~337--348.
+
+\bibitem{hu2008implicit}
+Y.~Hu, Y.~Koren, and C.~Volinsky, ``Collaborative filtering for implicit feedback datasets,'' in \textit{Proc.\ 8th IEEE Int.\ Conf.\ Data Mining (ICDM)}, 2008, pp.~263--272.
+
+\bibitem{karp1990}
+A.~H. Karp and H.~P. Flatt, ``Measuring parallel processor performance,'' \textit{Communications of the ACM}, vol.~33, no.~5, pp.~539--543, 1990.
+
+\bibitem{amdahl1967}
+G.~M. Amdahl, ``Validity of the single processor approach to achieving large scale computing capabilities,'' in \textit{Proc.\ AFIPS Spring Joint Computer Conf.}, 1967, pp.~483--485.
 
 \bibitem{instacart2017}
 Instacart, ``The Instacart Online Grocery Shopping Dataset 2017,'' Kaggle, 2017. [Online]. Available: \url{https://www.kaggle.com/datasets/psparks/instacart-market-basket-analysis}

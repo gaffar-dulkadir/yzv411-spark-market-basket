@@ -9,6 +9,8 @@
 > - ⚠️ **Olası**: Güçlü gerekçesi var ama doğrulamak için veriye ya da çalıştırmaya ihtiyaç var.
 >
 > Linkler `docs/` klasörüne göre göreli yazıldı ve VS Code'da tıklanınca ilgili satıra gidiyor.
+>
+> **Güncelleme:** Bu bulgular `review-fixes` dalında uygulandı. Uygulama durumu için [bölüm 9](#9-uygulama-durumu). Satır numaraları **ilk sürüme** (`main`, commit `3ac2448`) ait; düzeltilmiş kodda satırlar kaydı. Eski hali görmek için: `git show 3ac2448:scripts/01_etl_parquet.py`.
 
 ---
 
@@ -477,7 +479,7 @@ flowchart TD
 
 1. **Instacart'ın asıl görevini çözün: "next basket prediction".** Veri seti bu amaçla yayımlandı: kullanıcının geçmiş siparişlerinden (`prior`) son siparişindeki (`train`) ürünleri tahmin etmek. Bu görev; zaman bölmesini, ranking metriklerini ve hem FP-Growth hem ALS'yi aynı ölçüde karşılaştırmayı tek hamlede sağlar. Örneğin "FP-Growth kurallarıyla önerilen ürünlerin P@10'u" ile "ALS P@10" yan yana konabilir.
 2. **Hibrit öneri sistemi kurun.** Bu, FP-Growth ile ALS'nin birbirini tamamlaması demek. Kullanıcının sepetindeki ürünlerden tetiklenen kurallar (o anki bağlam) ALS skorlarıyla (uzun vadeli zevk) basit bir ağırlıklı toplamla birleştirilebilir. Bu, raporun giriş bölümündeki "two complementary tasks" iddiasını somut hale getirir.
-3. **Amazon verisini ya amacına uygun kullanın ya da ayırın.** İki veri seti arasında ortak kullanıcı veya ürün olmadığı için birleşik ALS'den bilgi aktarımı beklenmez ([03 dosyası, madde 4](03_KOD_REHBERI_VE_SONUCLAR.md#5-eleştirel-notlar-ve-sınırlılıklar)). Dürüst bir çerçeve: "Amazon verisi ölçeklenme testinin yükünü artırmak için eklendi, modeller kaynak bazında değerlendirildi." Daha iddialı bir alternatif: iki ayrı model eğitip aynı altyapının farklı yoğunluktaki veride nasıl davrandığını karşılaştırmak.
+3. **Amazon verisini ya amacına uygun kullanın ya da ayırın.** İki veri seti arasında ortak kullanıcı veya ürün olmadığı için birleşik ALS'den bilgi aktarımı beklenmez ([03 dosyası, madde 4](03_KOD_REHBERI_VE_SONUCLAR.md#5-eleştirel-notlar-ne-düzeltildi-ne-açık-kaldı)). Dürüst bir çerçeve: "Amazon verisi ölçeklenme testinin yükünü artırmak için eklendi, modeller kaynak bazında değerlendirildi." Daha iddialı bir alternatif: iki ayrı model eğitip aynı altyapının farklı yoğunluktaki veride nasıl davrandığını karşılaştırmak.
 4. **Ölçeklenmeyi iki ayrı eksende ölçün.** **Strong scaling**: veri sabitken worker sayısını artırmak (şu an yapılan). **Weak scaling**: worker başına düşen veri sabitken, örneğin %25, %50 ve %100 veriyle 1, 2 ve 4 worker çalıştırmak. Weak scaling tek makinedeki I/O sınırını çok daha net gösterir.
 5. **Spark ayarları ile deney yapın.** Ürün kataloğu küçük olduğu için **broadcast join** (küçük tabloyu her işçiye kopyalayıp shuffle'dan kaçınma) kullanılabilir. Ayrıca **AQE** (*Adaptive Query Execution*, `spark.sql.adaptive.enabled`) açık ve kapalı karşılaştırılabilir, `spark.sql.shuffle.partitions` için 8/32/128 denenebilir. FP-Growth'un `numPartitions` parametresi de ayarlanabilir. Her birinin 4-worker shuffle maliyetine etkisi ölçülürse rapordaki shuffle hipotezi deneysel olarak sınanmış olur.
 6. **Hiperparametre araması yapın.** ALS için küçük bir ızgara (`rank` ∈ {10, 32, 64}, `regParam` ∈ {0.01, 0.05, 0.1}) `TrainValidationSplit` ile denenebilir. Bu, `CrossValidator`'dan çok daha ucuz. Sonuçları zaman/doğruluk ödünleşimi grafiği olarak verin.
@@ -487,15 +489,82 @@ flowchart TD
 
 ## 8. Sunum öncesi kontrol listesi
 
-- [ ] Rapordaki `repartition(16, ...)` ifadeleri ile ölçülen 4 partition arasındaki fark açıklandı ya da düzeltildi ([K1](#k1--skew-ölçümü-hash-partitionı-değil-okuma-splitlerini-ölçüyor))
-- [ ] CSV vs Parquet sayılarının "format + özetleme" kazancı olduğu belirtildi ([K2](#k2--csv-vs-parquet-karşılaştırması-aynı-veriyi-karşılaştırmıyor))
-- [ ] RMSE'nin yanında en azından bir ortalama baseline'ı var ([K3](#k3--als-değerlendirmesi-öneri-kalitesi-hakkında-sonuç-çıkarmaya-izin-vermiyor))
-- [ ] "Distinct rankings" ifadesi düzeltildi, 25 öneride 7 farklı ürün olduğu kabul edildi ([Ö1](#ö1--öneriler-fiilen-kişiselleştirilmemiş))
-- [ ] `reorder_count = c − 1` olduğu biliniyor ve formül buna göre anlatılıyor ([Ö2](#ö2--reorder_count-yeni-bilgi-taşımıyor-formül-1--ln2c-ifadesine-indirgeniyor))
-- [ ] 16.05 → 15.26 düzeltildi, "116 frequent items" → "itemsets" yapıldı ([Ö10](#ö10--rapor-ve-sunumdaki-sayılar-elle-yazılmış-şimdiden-kaymaya-başlamış), [m5](#5--minör-bulgular))
-- [ ] Sunumdaki speedup tablosuna toplam speedup sütunu eklendi ([m6](#5--minör-bulgular))
-- [ ] "Neden Pandas değil?" sorusuna dürüst bir cevap hazır ([Ö5](#ö5--motivasyon-pandas-yetmez-test-edilmemiş-proposaldaki-tek-düğüm-karşılaştırması-yapılmamış))
-- [ ] 4-worker yavaşlaması için Karp–Flatt argümanı hazır ([Ö4](#ö4--benchmark-metodolojisi-sonuçları-kesinleştirmeye-yetmiyor))
+- [x] Rapordaki `repartition(16, ...)` ifadeleri ile ölçülen 4 partition arasındaki fark açıklandı ya da düzeltildi ([K1](#k1--skew-ölçümü-hash-partitionı-değil-okuma-splitlerini-ölçüyor))
+- [x] CSV vs Parquet sayılarının "format + özetleme" kazancı olduğu belirtildi ([K2](#k2--csv-vs-parquet-karşılaştırması-aynı-veriyi-karşılaştırmıyor))
+- [x] RMSE'nin yanında en azından bir ortalama baseline'ı var ([K3](#k3--als-değerlendirmesi-öneri-kalitesi-hakkında-sonuç-çıkarmaya-izin-vermiyor))
+- [x] "Distinct rankings" ifadesi düzeltildi, 25 öneride 7 farklı ürün olduğu kabul edildi ([Ö1](#ö1--öneriler-fiilen-kişiselleştirilmemiş))
+- [x] `reorder_count = c − 1` olduğu biliniyor ve formül buna göre anlatılıyor ([Ö2](#ö2--reorder_count-yeni-bilgi-taşımıyor-formül-1--ln2c-ifadesine-indirgeniyor))
+- [x] 16.05 → 15.26 düzeltildi, "116 frequent items" → "itemsets" yapıldı ([Ö10](#ö10--rapor-ve-sunumdaki-sayılar-elle-yazılmış-şimdiden-kaymaya-başlamış), [m5](#5--minör-bulgular))
+- [x] Sunumdaki speedup tablosuna toplam speedup sütunu eklendi ([m6](#5--minör-bulgular))
+- [x] "Neden Pandas değil?" sorusuna dürüst bir cevap hazır ([Ö5](#ö5--motivasyon-pandas-yetmez-test-edilmemiş-proposaldaki-tek-düğüm-karşılaştırması-yapılmamış))
+- [x] 4-worker yavaşlaması için Karp–Flatt argümanı hazır ([Ö4](#ö4--benchmark-metodolojisi-sonuçları-kesinleştirmeye-yetmiyor))
+- [ ] Pipeline gerçek veriyle yeniden çalıştırıldı, `generated/` içinde kırmızı **??** kalmadı ([bölüm 9.3](#93-sırada-ne-var))
+- [ ] Rapor ve sunum derlendi, sayılar ve grafikler gözle kontrol edildi
+
+> Kod ve rapor tarafındaki maddeler `review-fixes` dalında karşılandı. İlk iki madde hâlâ açık: makro ve tabloların gerçek değerleri, pipeline gerçek veriyle çalışınca oluşacak.
+
+---
+
+## 9. Uygulama durumu
+
+Bulgular `review-fixes` dalında ([GitHub](https://github.com/gaffar-dulkadir/yzv411-spark-market-basket/tree/review-fixes)), her biri ayrı bir commit olacak şekilde uygulandı. Durum etiketleri: ✅ uygulandı · 🟡 kısmen · ⏳ açık.
+
+### 9.1 Bulgu → çözüm eşlemesi
+
+| Bulgu | Durum | Çözüm | Nerede |
+|---|---|---|---|
+| **K1** Skew yanlış yeri ölçüyor | ✅ | Hash partition'lar `persist` + `spark_partition_id()` ile **yazmadan önce** sayılıyor. Read split'ler ayrı dosyada, açık etiketle. Key skew (top-%1 kullanıcı payı, en çok satırlı kullanıcı) eklendi | [01_etl_parquet.py](../scripts/01_etl_parquet.py), [05_plot_results.py](../scripts/05_plot_results.py) · `0317ad9`, `1a2370a` |
+| **K2** CSV vs Parquet aynı veriyi karşılaştırmıyor | ✅ | `data/parquet_raw/` içinde bire bir Parquet kopyaları, aynı sorgu, warm-up + 5 tekrar (medyan ± std). Format oranı ve pipeline küçülmesi ayrı raporlanıyor | aynı · `0317ad9` |
+| **K3a** RMSE'nin karşılaştırması yok | ✅ | Kaynak bazında ortalama baseline (aynı satırlarda), hedef std'si, cold start oranları | [03_als.py](../scripts/03_als.py) · `57f4374` |
+| **K3b** Öneri kalitesi ölçülmüyor | ✅ | Temporal split, next-basket görevi, implicit ALS, iki popülerlik baseline'ı, P/R/NDCG/MAP@10 | [07_als_implicit_ranking.py](../scripts/07_als_implicit_ranking.py) · `fa722a2` |
+| **Ö1** Öneriler kişiselleştirilmemiş | ✅ | 200 rastgele kullanıcıda coverage + Jaccard, ≥50 alıcı filtresi, aktivite gruplarından vitrin kullanıcıları | `03_als.py` · `57f4374` |
+| **Ö2** `reorder_count` gereksiz | ✅ | Formül `min(5, 1+ln(2c))`. Eşitliği bozan satırlar sayılıp raporlanıyor | `01_etl_parquet.py` · `0317ad9` |
+| **Ö3** Amazon hash çakışması / tekrarlar | ✅ | `zipWithIndex` ile çakışmasız ID, eski yöntemin çakışma sayısı raporlanıyor, `(user,item)` tekrarlarının ortalaması alınıyor | aynı |
+| **Ö4** Benchmark metodolojisi | ✅ | `REPEATS`=3, karışık sıra, job group'lar, event log, `04b` aşama metrikleri, Karp–Flatt, hata çubukları | [04_run_benchmarks.sh](../scripts/04_run_benchmarks.sh), [04_benchmark_job.py](../scripts/04_benchmark_job.py), [04b_parse_eventlogs.py](../scripts/04b_parse_eventlogs.py), [bench_stats.py](../scripts/bench_stats.py) · `aab4d44`, `1a2370a` |
+| **Ö5** Pandas iddiası test edilmemiş | ✅ | Tek makine baseline'ı: yükleme süresi ve belleği, kesin pair kuralları, one-hot boyut tahmini | [08_single_node_baseline.py](../scripts/08_single_node_baseline.py) · `6ddb471` |
+| **Ö6** Docker yolu çalışmıyor | ✅ | pandas/numpy içeren özel imaj, compose `build: .`, README'de `--driver-memory 3g` | [Dockerfile](../Dockerfile), [docker-compose.yml](../docker-compose.yml) · `2ceee9c` |
+| **Ö7** Tekrar üretilebilirlik | ✅ | Ortam ve veri kurulum scriptleri, adım adım README | [00_setup.sh](../scripts/00_setup.sh), [00_download_data.sh](../scripts/00_download_data.sh), [README.md](../README.md) · `2ceee9c` |
+| **Ö8** `user_id` partitioning'in faydası yok | ✅ | Kod değişmedi; rapor faydayı abartmak yerine "yazma görevlerini dengeler, kalıcılık için `bucketBy` gerekir" diyor | [rapor](../report/yzv411_final_report.tex) · `7399082` |
+| **Ö9** Kurallar doğrulanmamış, muz baskın | ✅ | Prior→train holdout, aisle düzeyi kurallar, muz ve organik payları ölçülüyor | [02_fpgrowth.py](../scripts/02_fpgrowth.py) · `287ea16` |
+| **Ö10** Sayılar elle yazılmış | ✅ | `09` bütün sayıları `generated/metrics.tex` + `tab_*.tex` + `metrics.json` olarak üretiyor; eksik değerler kırmızı ??. Rapor, Beamer ve pptx bunları kullanıyor | [09_export_report_data.py](../scripts/09_export_report_data.py), [06_build_pptx.py](../scripts/06_build_pptx.py) · `3ed6d47`, `7399082`, `57e55bd` |
+| **m1** Amazon sütunları konumla | ✅ | İsimle bulunuyor, bulunamazsa açık hata | `01_etl_parquet.py` |
+| **m2** `best_cfg` adı | ✅ | `MAIN_CFG` | `02_fpgrowth.py` |
+| **m3** Cold start kaynak bazında yok | ✅ | `per_source.*` altında test/değerlendirilen/atılan satırlar | `03_als.py` |
+| **m4** MB/MiB karışıklığı | ✅ | Kod ve rapor MiB/GiB kullanıyor | `common.py`, rapor |
+| **m5** "116 frequent items" | ✅ | Sayı makrodan geliyor, "itemsets" olarak yazılıyor | rapor |
+| **m6** Sunumda toplam speedup yok | ✅ | Toplam speedup ve verimlilik tabloda | Beamer, pptx |
+| **m7** "1–2 yorum" iddiası ölçülmemiş | ✅ | Kullanıcı başına yorum sayısı dağılımı (medyan, p90, p99, en fazla 2 yorumlu kullanıcı payı) | `01_etl_parquet.py` |
+| **m8** aisles/departments tipsiz | ✅ | `cast` eklendi | aynı |
+| **m9** Kopya SparkSession, assert yok | 🟡 | `common.get_spark()` ve paylaşılan yardımcılar eklendi. Değişmezler (ör. reorder eşitliği) sayılıp **uyarı** veriyor, ama işi durduran `assert`'ler ve birim testleri yok | [common.py](../scripts/common.py) · `4a675ad` |
+| **m10** UI görüntüsü iş başlamadan | ✅ | Görüntü iş çalışırken Python içinden alınıyor; asıl kanıt event log | `04_benchmark_job.py` |
+
+Yol haritasındaki ([7.3](#73-uzman-görüşü-projeyi-bir-üst-seviyeye-taşıyacak-fikirler)) ek fikirlerden **next-basket görevi** (madde 1) uygulandı. Hibrit öneri, weak scaling, Spark ayar deneyleri, hiperparametre ızgarası ve DL modelleri ⏳ açık.
+
+### 9.2 Nasıl doğrulandı (ve doğrulanmadı)
+
+```mermaid
+flowchart LR
+    subgraph OK["✅ Yapıldı"]
+        a["Bütün Python scriptleri<br/>py_compile"]
+        b["04b: sentetik event log<br/>doğru gruplama"]
+        c["08: sentetik veri<br/>doğru lift değerleri"]
+        d["05/09/06: eski çıktılar ve<br/>sentetik yeni format çıktılarıyla<br/>grafik, makro, tablo, pptx"]
+        e["LaTeX: statik kontrol<br/>(input'lar, parantezler, ortamlar,<br/>tablo sütun sayıları)"]
+    end
+    subgraph NO["⏳ Yapılamadı"]
+        f["Spark scriptlerinin gerçek<br/>veriyle çalıştırılması<br/>(yerelde Java/PySpark yok)"]
+        g["pdflatex derlemesi"]
+    end
+```
+
+Eski çıktılarla hesaplanan Karp–Flatt değerleri (toplam 0.35 → 0.62, FP-Growth 0.37 → 0.81, ALS 0.34 → 0.47) bu belgedeki analizle uyumlu.
+
+### 9.3 Sırada ne var?
+
+1. Linux makinede: `00_setup.sh` → `00_download_data.sh` → [README'deki](../README.md) çalıştırma sırası (01, 02, 03, 07 → 04 → 08 → 05 → 09 → 06).
+2. `report/generated/metrics.json` içinde `null` kalmadığını ve rapor PDF'inde kırmızı **??** görünmediğini kontrol edin.
+3. Rapordaki yorum cümlelerini **yeni sayılara göre** tekrar okuyun. Özellikle: holdout lift'leri, baseline'a göre ALS kazancı, implicit ALS ile personal popularity karşılaştırması, event log'ların gösterdiği darboğaz. Sayılar otomatik güncelleniyor ama yorumlar insan işi.
+4. `outputs/` klasöründeki eski çıktıları yenileriyle değiştirip commit'leyin.
 
 ---
 

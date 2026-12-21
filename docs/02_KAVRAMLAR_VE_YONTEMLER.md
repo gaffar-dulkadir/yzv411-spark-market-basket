@@ -6,7 +6,7 @@
 
 ## İçindekiler
 1. [Apache Spark nasıl çalışır?](#1-apache-spark-nasıl-çalışır)
-2. [Parquet: Neden CSV'den 16 kat hızlı?](#2-parquet-neden-csvden-16-kat-hızlı)
+2. [Parquet: Neden CSV'den hızlı?](#2-parquet-neden-csvden-hızlı)
 3. [Hash partitioning ve data skew](#3-hash-partitioning-ve-data-skew)
 4. [Makine öğrenmesinin temel fikirleri (Deep Learning dersiyle bağlantı)](#4-makine-öğrenmesinin-temel-fikirleri-deep-learning-dersiyle-bağlantı)
 5. [Alım sayısını puana çevirmek (implicit → explicit)](#5-alım-sayısını-puana-çevirmek-implicit--explicit)
@@ -65,7 +65,7 @@ Aynı DataFrame'i birden çok kez kullanacaksanız Spark her seferinde baştan h
 
 ---
 
-## 2. Parquet: Neden CSV'den 16 kat hızlı?
+## 2. Parquet: Neden CSV'den hızlı?
 
 ### Neden?
 CSV düz metin. `"12345,Banana,24,4"` satırını okurken bilgisayar her karakteri tek tek okuyor, virgülleri arıyor, `"12345"` metnini sayıya çeviriyor. 33 milyon satır için bu iş çok uzun sürüyor.
@@ -100,14 +100,28 @@ flowchart LR
 
 **(c) Compression (sıkıştırma).** Aynı sütundaki değerler birbirine benzediği için (örn. `aisle` sütununda hep 1–134 arası sayılar var) çok iyi sıkışıyorlar. Biz **Snappy** algoritmasını kullandık. Snappy en yüksek sıkıştırmayı değil, en hızlı açılmayı hedefleyen bir algoritma.
 
-### Bizim projede
-| | CSV | Parquet |
-|---|---|---|
-| Boyut | 1,459 MB | 331 MB (**4.41×** küçük) |
-| Sadece satır sayma | 2.97 s | 0.55 s (5.4×) |
-| Analitik sorgu (bir sütunu topla/ortala) | 9.76 s | 0.60 s (**16.17×**) |
+### Bizim projede: adil bir karşılaştırma nasıl yapılır?
+Bir şeyin "X kat hızlı" olduğunu söylemek için **aynı işi** iki yolla yapıp karşılaştırmak gerekir. İlk sürüm bunu yapmıyordu:
 
-Analitik sorguda kazanç sayma işleminden çok daha büyük, çünkü column pruning tam olarak böyle sorgularda işe yarıyor.
+| | İlk sürüm | Sorun |
+|---|---|---|
+| Boyut | Ham CSV (1,459 MiB) vs bütün Parquet klasörü (331 MiB) → **4.41×** | Parquet tarafında **özetlenmiş** tablolar vardı (33.8M satır → 13.9M kullanıcı-ürün çifti) ve bazı sütunlar (Amazon `timestamp`) atılmıştı. Küçülmenin bir kısmı formattan değil, veriyi azaltmaktan geliyordu |
+| Sorgu süresi | 9.76 s vs 0.60 s → **16.17×** | İki taraf **farklı tabloları** okuyordu ve her biri **tek kez** ölçülmüştü |
+
+Güncel kod (`01_etl_parquet.py`) bilimsel deneydeki "tek değişken" ilkesini uyguluyor:
+
+```mermaid
+flowchart LR
+    CSV[("Ham CSV<br/>(ör. order_products__prior)")] -->|"aynı satırlar, aynı sütunlar,<br/>aynı tipler"| PQ[("1:1 Parquet kopyası<br/>data/parquet_raw/")]
+    CSV --> Q1["Aynı sorgu<br/>SUM(reordered)"]
+    PQ --> Q2["Aynı sorgu<br/>SUM(reordered)"]
+    Q1 & Q2 --> T["1 ısınma (atılır) + 5 ölçüm<br/>medyan ± standart sapma"]
+```
+
+- **Warm-up** (ısınma): İlk çalıştırma hep yavaştır, çünkü Java kodu derleniyor (*JIT*) ve dosya henüz işletim sisteminin önbelleğinde değil. Bu çalıştırmayı atmak iki tarafı eşit şartlara getiriyor.
+- **Medyan** (ortanca): 5 ölçümün ortadaki değeri. Tek bir şanssız ölçümden etkilenmez.
+
+Pipeline'ın toplam küçülmesi (ham CSV → işlenmiş tablolar) yine raporlanıyor, ama ayrı bir sayı olarak ve "özetleme dahil" notuyla.
 
 ---
 
@@ -129,16 +143,29 @@ flowchart LR
     U2["user 75304"] --> H
     U3["user 151994"] --> H
     U4["user 10000123<br/>(Amazon)"] --> H
-    H -->|"= 0"| P0["Partition 0<br/>6,977,735 satır"]
-    H -->|"= 1"| P1["Partition 1<br/>7,006,144 satır"]
-    H -->|"= 2"| P2["Partition 2<br/>6,980,806 satır"]
-    H -->|"= 3"| P3["Partition 3<br/>6,980,230 satır"]
+    H -->|"= 0"| P0["Partition 0"]
+    H -->|"= 1"| P1["Partition 1"]
+    H -->|"= 2"| P2["Partition 2"]
+    H -->|"= 3"| P3["Partition 3"]
 ```
+*(Şema 4 partition'la basitleştirildi. Kod 16 partition kullanıyor.)*
 
 Hash çıktısı neredeyse rastgele dağıldığı için partition'lar da kendiliğinden dengeli oluyor. Önemli bir yan fayda daha var: **aynı kullanıcının bütün satırları aynı partition'a düşüyor**. Kullanıcı bazlı işlemlerde (ALS gibi) bu, shuffle ihtiyacını azaltıyor.
 
-### Bizim projede
-`repartition(num_partitions, "user_id")` ile böldük. Ölçülen dağılımda **max/min = 1.004** çıktı, yani dengesizlik %0.4'ün altında.
+### Bizim projede: neyi ölçtüğünü bilmek
+`repartition(16, "user_id")` ile böldük. İlk sürüm dengeyi veriyi diske **yazıp tekrar okuduktan sonra** ölçtü ve **max/min = 1.004** buldu. Ama Spark bir Parquet dosyasını okurken yazım sırasındaki bölmeyi hatırlamaz. Okuma parçalarını (**read split**) dosya **baytına** göre kendisi yeniden keser (yaklaşık "toplam bayt / çekirdek sayısı"). Bayt bazında eşit kesilen parçalar zaten eşit büyüklüktedir. Yani 1.004, hash fonksiyonumuzun başarısını değil, Spark'ın okuma davranışını gösteriyordu. Tutarsızlığın ipucu da buydu: kod 16 partition üretiyordu, ölçüm 4 parça gösteriyordu.
+
+```mermaid
+flowchart LR
+    A["repartition(16, user_id)"] --> M1["✅ Güncel ölçüm:<br/>burada, yazmadan önce<br/>16 hash partition"]
+    A --> W["write.parquet"] --> R["read.parquet"] --> M2["❌ Eski ölçüm:<br/>burada, bayt bazlı<br/>4 read split"]
+```
+
+Güncel kod iki şeyi ölçüyor:
+1. **Hash partition dengesi:** `repartition`'dan hemen sonra, yazmadan önce.
+2. **Key skew (anahtar çarpıklığı):** Hash **anahtarları** dengeler, **satırları** dengelemez. Tek bir kullanıcının çok fazla satırı varsa o kullanıcının düştüğü partition şişer. Bu yüzden en aktif %1'lik kullanıcıların toplam satırların ne kadarını taşıdığı da raporlanıyor.
+
+> 💡 Bir ders daha: Düz `write.parquet` bölme bilgisini dosyaya kaydetmiyor. FP-Growth `order_id`'ye göre, ALS ise kendi bloklarına göre veriyi zaten yeniden dağıtıyor. Bu yüzden `user_id` ile bölmek sonraki adımları hızlandırmıyor, sadece yazma görevlerini dengeliyor. Bölmeyi kalıcı yapmak için **bucketing** (`bucketBy`) gerekir.
 
 ---
 
@@ -181,22 +208,24 @@ Her kavramın bizim projedeki karşılığı:
 ALS her `(kullanıcı, ürün)` çifti için bir **puan** istiyor. Amazon'da müşteri puanı kendisi vermiş: 1–5 yıldız. Buna **explicit feedback** (açık geri bildirim) deniyor. Instacart'ta ise puan yok, sadece "kaç kere aldı" bilgisi var. Bu da **implicit feedback** (örtük geri bildirim): müşteri "seviyorum" demiyor ama 20 kere alarak dolaylı olarak söylüyor.
 
 ### Nasıl?
-Her `(kullanıcı, ürün)` çifti için:
-- `c` = kaç kere satın alındı (*purchase count*)
-- `r` = kaç kere "yeniden sipariş" olarak işaretlendi (*reorder count*)
+Her `(kullanıcı, ürün)` çifti için `c` = kaç kere satın alındığı (*purchase count*). Skor:
 
-$$\text{interaction} = \min\big(5,\; 1 + \ln(1 + c + r)\big)$$
+$$\text{interaction} = \min\big(5,\; 1 + \ln(2c)\big)$$
 
-**Neden logaritma (ln)?** 1 kere almakla 2 kere almak arasındaki fark çok anlamlı. 50 kere almakla 51 kere almak arasındaki fark ise neredeyse hiç. Logaritma büyük sayıları sıkıştırarak tam bu sezgiyi yakalıyor. `min(5, ...)` de üst sınırı Amazon'un 5 yıldızına eşitliyor.
+**Neden logaritma (ln)?** 1 kere almakla 2 kere almak arasındaki fark çok anlamlı. 50 kere almakla 51 kere almak arasındaki fark ise neredeyse hiç. Logaritma büyük sayıları sıkıştırarak bu sezgiyi yakalıyor. `min(5, ...)` üst sınırı Amazon'un 5 yıldızına eşitliyor.
 
-| c (alım) | r (tekrar) | Hesap | Skor |
-|---|---|---|---|
-| 1 | 0 | 1 + ln(2) | **1.69** |
-| 3 | 2 | 1 + ln(6) | **2.79** |
-| 10 | 9 | 1 + ln(20) | **4.00** |
-| 30 | 29 | 1 + ln(60) = 5.09 → sınır | **5.00** |
+| c (alım) | Hesap | Skor |
+|---|---|---|
+| 1 | 1 + ln(2) | **1.69** |
+| 2 | 1 + ln(4) | **2.39** |
+| 3 | 1 + ln(6) | **2.79** |
+| 10 | 1 + ln(20) | **4.00** |
+| 28+ | 1 + ln(56) = 5.03 → sınır | **5.00** |
 
-> ⚠️ Dikkat: Bu formülle Instacart skoru hiçbir zaman 1.69'un altına inmiyor ve değerlerin çoğu dar bir aralıkta toplanıyor. Bu durum, Instacart RMSE'sinin (0.66) Amazon'unkinden (1.78) neden çok daha düşük çıktığını kısmen açıklıyor. Ayrıntısı [03'teki eleştirel notlarda](03_KOD_REHBERI_VE_SONUCLAR.md#5-eleştirel-notlar-ve-sınırlılıklar).
+### Formül neden sadeleşti? (Veriyi tanımanın önemi)
+İlk sürümdeki formül `1 + ln(1 + c + r)` idi; burada `r`, ürünün kaç kere "yeniden sipariş" (`reordered = 1`) olarak işaretlendiğiydi. Instacart'ın tanımına göre `reordered = 1`, "bu kullanıcı bu ürünü **daha önce** almıştı" demek. Bir ürünü c kez alan kullanıcının ilk alımı 0, sonraki c−1 alımı 1 olarak işaretlenir. Dolayısıyla **r her zaman c − 1**'dir ve `1 + c + r = 2c` olur. Yani "tekrar alım" sinyali yeni bilgi taşımıyordu, sadece aynı bilgiyi tekrarlıyordu. Güncel kod formülü açık haliyle yazıyor ve bu eşitliğin bütün veride sağlandığını kontrol edip raporluyor (`instacart_reorder_identity_violations`).
+
+> ⚠️ Bu skor ayrık ve dar bir aralıkta (1.69, 2.39, 2.79, ...) ve çoğu ürün 1–2 kez alındığı için alt uçta yığılı. **Değişkenliği az olan bir hedefi tahmin etmek kolaydır.** Instacart RMSE'sinin düşük çıkmasının bir kısmı bundan kaynaklanıyor. Bu yüzden güncel kod RMSE'yi hedefin standart sapması ve basit bir baseline ile birlikte veriyor ([bölüm 7.5](#75-başarıyı-ölçmek-rmse-mae-ve-baseline)).
 
 ---
 
@@ -275,6 +304,23 @@ flowchart LR
     E["minConfidence ↑<br/>(0.20 → 0.30)"] --> F["Itemset sayısı aynı (328)<br/>ama kural 37 → 5"]
 ```
 `minConfidence` sadece en son aşamada kuralları süzüyor, ağaç kurma maliyetini değiştirmiyor. Bu yüzden 0.20 ile 0.30 arasında süre neredeyse aynı kaldı.
+
+### Kurallar gerçekten işe yarıyor mu? Holdout doğrulama
+Kuralları bulduğumuz veriyle sınarsak, model sadece **ezberlediğini** tekrar etmiş olabilir. Bu DL dersindeki **overfitting** kavramının aynısı. Çözüm de aynı: modelin görmediği veriyle sınamak (**holdout**, kenara ayrılmış veri). Instacart bunu doğal olarak sağlıyor: her kullanıcının son siparişi (`eval_set = train`) ayrı tutulmuş.
+
+```mermaid
+flowchart LR
+    P[("prior siparişler<br/>(geçmiş)")] --> FPG["FP-Growth<br/>kuralları çıkar"]
+    FPG --> RU["Kurallar<br/>A → B, lift"]
+    T[("train siparişleri<br/>(her kullanıcının SON sepeti)<br/>model bunları hiç görmedi")] --> EV["Her kural için:<br/>A'yı içeren son sepetlerin<br/>yüzde kaçında B de var?"]
+    RU --> EV
+    EV --> HL["holdout lift<br/>> 1 ise kural genelleşiyor"]
+```
+
+### Kuralların çoğu neden muzla bitiyor?
+Muz sepetlerin yaklaşık %15'inde var. Lift popülerliği kısmen düzeltse de, eşiği geçebilen kuralların çoğunun sonucu yine muz oluyor. Bu "insanlar her şeyle muz alır" demek değil, "muz zaten her yerde" demek. Güncel kod bunu sayıyla raporluyor. Daha genel kalıplar için **reyon düzeyinde** (*aisle*: "taze meyve", "süt ürünleri" gibi 134 kategori) de FP-Growth çalıştırıyor. Kategoriler daha sık göründüğü için çok ürünlü kurallar da çıkabiliyor (ör. "taze meyve + paketli sebze → taze sebze").
+
+Aynı mantıkla "organik alan organik alır" iddiası da artık bir **kontrol grubuyla** veriliyor: organik öncüllü kuralların yüzde kaçı organik ürünle bitiyor, organik olmayan öncüllülerin yüzde kaçı?
 
 ---
 
@@ -364,30 +410,65 @@ flowchart TD
 
 **Cold start problem** (soğuk başlangıç problemi): Bir kullanıcı ya da ürün test setinde var ama eğitim setinde hiç yoksa, model onun için bir vektör öğrenmemiş demektir ve tahmin `NaN` (*Not a Number*, tanımsız) olur. `"drop"` bu satırları değerlendirmeden çıkarıyor. Bizde 5,590,165 test satırının **4,635,273**'ü değerlendirildi, yani yaklaşık %17'si cold start yüzünden düştü.
 
-### 7.5 Başarıyı ölçmek: RMSE ve MAE
+### 7.5 Başarıyı ölçmek: RMSE, MAE ve baseline
 Test setindeki her satır için gerçek puan $r$ ve tahmin $\hat r$ olsun:
 
 $$\text{MAE} = \frac{1}{n}\sum |r - \hat r| \qquad \text{RMSE} = \sqrt{\frac{1}{n}\sum (r - \hat r)^2}$$
 
-- **MAE** (*Mean Absolute Error*, ortalama mutlak hata): "Ortalama kaç puan şaşıyoruz?" sorusunun cevabı. Bizde **0.87**.
-- **RMSE**: Hataların karesini aldığı için **büyük hataları daha çok cezalandırıyor**. Bizde **1.24**. RMSE'nin MAE'den belirgin büyük olması, arada bir büyük hatalar yapıldığını gösteriyor (özellikle Amazon tarafında).
+- **MAE** (*Mean Absolute Error*, ortalama mutlak hata): "Ortalama kaç puan şaşıyoruz?" sorusunun cevabı. İlk çalıştırmada **0.87**.
+- **RMSE**: Hataların karesini aldığı için **büyük hataları daha çok cezalandırıyor**. İlk çalıştırmada **1.24**. RMSE'nin MAE'den belirgin büyük olması, arada bir büyük hatalar yapıldığını gösteriyor (özellikle Amazon tarafında).
 
 Örnek: Gerçek puanlar [5, 3, 4], tahminler [4, 3, 2] → hatalar [1, 0, 2] → MAE = 1.0, RMSE = √((1+0+4)/3) = √1.67 = **1.29**.
+
+**Baseline** (karşılaştırma modeli): "RMSE 0.66" tek başına hiçbir şey söylemez. Hiç öğrenmeyen, herkese eğitim setinin ortalamasını tahmin eden bir model ne kadar hata yapıyor? Güncel kod bu baseline'ı **aynı test satırlarında** hesaplıyor. Hedefin standart sapmasını da veriyor; ortalamayı tahmin eden modelin RMSE'si yaklaşık bu değere eşittir. ALS bu değerin belirgin şekilde altına inemiyorsa öğrendiği çok az şey vardır. Ayrıca cold start yüzünden atılan test satırlarının oranı kaynak bazında raporlanıyor. Amazon'da tek yorumlu kullanıcılar çoğunlukla atıldığı için kalan test seti olduğundan daha "kolay" olabilir.
 
 ### 7.6 Öneri üretmek
 Model eğitildikten sonra bir kullanıcıya öneri şöyle üretiliyor:
 
 ```mermaid
 flowchart LR
-    U["En aktif 5 Instacart<br/>kullanıcısı"] --> CJ["crossJoin<br/>her kullanıcı × 49,688 ürün"]
-    P["Instacart ürün kataloğu"] --> CJ
+    U["Kullanıcılar<br/>200 rastgele (çeşitlilik ölçümü)<br/>+ az/orta/çok aktif gruplardan 2'şer (vitrin)"] --> CJ["crossJoin<br/>kullanıcı × aday ürünler"]
+    P["Instacart kataloğu<br/>(isteğe bağlı: ≥50 farklı alıcısı olanlar)"] --> CJ
     CJ --> LA["left_anti join<br/>zaten aldıklarını çıkar"]
     LA --> T["model.transform<br/>her çift için puan tahmini"]
     T --> RK["Kullanıcı başına sırala<br/>row_number()"]
     RK --> TOP["İlk 5'i al → Top-5 öneri"]
 ```
-- **crossJoin**: iki tablonun her satırını birbiriyle eşleştirmek (5 kullanıcı × 49,688 ürün ≈ 248 bin aday).
+- **crossJoin**: iki tablonun her satırını birbiriyle eşleştirmek (ör. 200 kullanıcı × 49,688 ürün ≈ 10 milyon aday).
 - **left_anti join**: sol tablodan, sağ tabloda karşılığı **olan** satırları atmak. Burada "zaten satın alınmış ürünleri önerme" anlamına geliyor.
+
+**Çeşitlilik sorunu:** İlk sürüm sadece en aktif 5 kullanıcıya öneri üretti ve 25 öneride yalnızca **7 farklı ürün** vardı: herkese neredeyse aynı liste. Muhtemel sebep, çok az kişinin çok sık aldığı ürünlerin (enerji içeceği, özel bir bira) yüksek skor alması. Spark ALS, regularization'ı ürünün etkileşim sayısıyla ölçekliyor; az etkileşimli ürünlerin vektörleri bu yüzden kolayca aşırı uyum gösterebiliyor. Güncel kod iki ölçüm veriyor: **catalog coverage** (önerilen farklı ürün sayısının katalog boyutuna oranı) ve **Jaccard benzerliği** (iki kullanıcının listesinin ortak ürün oranı; 1 = aynı liste). Bunları filtreli ve filtresiz olarak karşılaştırıyor.
+
+### 7.7 Öneri kalitesini ölçmek: sıralama metrikleri
+RMSE "puanı ne kadar doğru tahmin ettik?" sorusunu cevaplıyor. Ama bir öneri sisteminin asıl işi, kullanıcının **gerçekten alacağı ürünleri listenin en üstüne koymak**. Bunu ölçmek için soruyu değiştiriyoruz:
+
+> Kullanıcının geçmiş siparişlerine (`prior`) bakarak, **son siparişinde** (`train`) hangi ürünlerin olacağını tahmin et. Her kullanıcı için 10 ürünlük bir liste ver.
+
+Bu göreve **next-basket prediction** (bir sonraki sepeti tahmin etme) deniyor. Zamana göre bölme (**temporal split**) olduğu için gelecek bilgisi geçmişe sızmıyor. Rastgele bölmede (`randomSplit`) ise bu garanti yok.
+
+Kullanılan **ranking metrics** (sıralama metrikleri), K = 10 için:
+
+| Metrik | Ne soruyor? | Örnek: liste [süt, muz, ekmek, ...], gerçek sepet {muz, yumurta} |
+|---|---|---|
+| **Precision@K** | Listedeki 10 ürünün kaçı gerçekten alındı? | 1/10 = 0.10 |
+| **Recall@K** | Gerçek sepetteki ürünlerin kaçını yakaladık? | 1/2 = 0.50 |
+| **NDCG@K** | Doğru ürünler listenin **ne kadar üstünde**? (1. sıra, 10. sıradan değerli) | muz 2. sırada → 1'den biraz düşük bir skor |
+| **MAP@K** | Doğru ürünlerin sıralarına göre ortalama kesinlik | |
+
+Karşılaştırılan modeller:
+
+```mermaid
+flowchart TD
+    G["global_popularity<br/>herkese en çok satan 10 ürün<br/>(en basit baseline)"]
+    PP["personal_popularity<br/>herkese KENDİ en çok aldığı 10 ürün<br/>(güçlü baseline: sepetlerin çoğu tekrar alım)"]
+    EX["explicit_als<br/>03 ile aynı ayarlar, prior verisiyle eğitilir<br/>puanı tahmin etmeye göre optimize"]
+    IM["implicit_als<br/>implicitPrefs=True: alım sayısını 'güven' olarak kullanır"]
+    G & PP & EX & IM --> E["Aynı 20,000 kullanıcı<br/>aynı metrikler"]
+```
+
+**Implicit ALS** (Hu, Koren & Volinsky, 2008): Explicit ALS "kullanıcı bu ürüne kaç puan verir?" diye sorar. Implicit ALS ise "kullanıcı bu ürünü **tercih ediyor mu** (aldı mı)?" diye sorar ve alım sayısını bu tercihten ne kadar **emin** olduğumuzun ölçüsü (*confidence*) olarak kullanır. Hiç alınmamış ürünler de "muhtemelen tercih etmiyor, ama emin değiliz" olarak modele girer. Satın alma verisi için doğru araç bu.
+
+> 💡 Bu bölümde zaten alınmış ürünler listeden **çıkarılmıyor**. Market alışverişinde sepettekilerin çoğu tekrar alımdır; "her hafta süt alıyor" bilgisini kullanmamak yanlış olur. Bu yüzden "herkese kendi favorilerini öner" (personal popularity) çok güçlü bir rakip. Bir modelin işe yaradığını söyleyebilmek için onu geçmesi gerekir.
 
 ---
 
@@ -397,11 +478,16 @@ flowchart LR
 - **Speedup** (hızlanma): $S_p = T_1 / T_p$. 1 worker'daki süreyi p worker'daki süreye bölüyoruz.
 - **Efficiency** (verimlilik): $E_p = S_p / p$. Eklediğimiz her worker'dan ne kadar fayda aldığımızı gösteriyor. %100 ideal durum.
 
+İlk çalıştırma (tek ölçüm):
+
 | Worker | Toplam süre | Speedup | Verimlilik |
 |---|---|---|---|
 | 1 | 198.7 s | 1.00× | %100 |
 | 2 | 134.6 s | 1.48× | %74 |
 | 4 | 142.1 s | 1.40× | %35 |
+
+### Güvenilir ölçüm: tekrar, karışık sıra, hata çubuğu
+Tek bir ölçüm şans eseri hızlı ya da yavaş olabilir. Ölçümler hep aynı sırayla (1 → 2 → 4) yapılırsa, sonradan gelenler önbellekten faydalanmış olabilir. Güncel `04_run_benchmarks.sh` her worker sayısını **3 kez**, her turda **karışık sırayla** çalıştırıyor. Sonuçlar **ortalama ± standart sapma** olarak veriliyor; grafikteki hata çubukları bu standart sapmayı gösteriyor.
 
 ### Neden ideal (2×, 4×) olmuyor?
 **Amdahl's Law** (Amdahl yasası): Bir işin bir kısmı her zaman sıralı (paralelleştirilemez) olarak çalışır. Driver'ın plan yapması, sonuçları toplaması ve işçilerin başlatılması bu kısma örnek. Bu kısım ne kadar büyükse, işçi sayısını artırmanın faydası o kadar hızlı tükenir.
@@ -417,7 +503,24 @@ flowchart TD
     C1 --> Z["ALS: hesaplama ağır, bloklar bağımsız<br/>→ 4 worker'da hızlanmaya devam (75 s → 67 s)"]
 ```
 
-**Loopback ağı**, bir bilgisayarın kendi kendisiyle konuştuğu sanal ağ (127.0.0.1). Bizim 4 "makinemiz" aslında aynı makinede çalışan 4 süreç olduğu için gerçek bir ağ kazancı yok, sadece ek koordinasyon yükü var. Gerçek, ayrı sunuculardan oluşan bir kümede her işçinin kendi diski ve ağ kartı olacağından FP-Growth da büyük ihtimalle daha iyi ölçeklenirdi. Raporun "future work" kısmında bu yüzden bulut üzerinde çok makineli deneme öneriliyor.
+**Loopback ağı**, bir bilgisayarın kendi kendisiyle konuştuğu sanal ağ (127.0.0.1). Bizim 4 "makinemiz" aslında aynı makinede çalışan 4 süreç olduğu için gerçek bir ağ kazancı yok, sadece ek koordinasyon yükü var. Bir de bellek konusu var: 4 × 2 GB worker + 3 GB driver = 15 GB'lık makinenin 11 GB'ı. Ayrı sunuculardan oluşan bir kümede FP-Growth'un daha iyi ölçekleneceği makul bir **hipotez**, ama test edilmedi. Rapor da artık bunu bir sonuç olarak değil, hipotez olarak sunuyor.
+
+### Karp–Flatt metriği: "sorun sabit mi, büyüyor mu?"
+Amdahl yasasına göre işin sabit bir kısmı (*e*) paralelleştirilemez. Ölçülen speedup'tan bu kısmı geri hesaplayabiliriz (**Karp–Flatt metriği**):
+
+$$e_p = \frac{1/S_p - 1/p}{1 - 1/p}$$
+
+Fikir şu: Amdahl haklıysa *e* her p için **aynı** çıkmalı. *e*, p arttıkça **büyüyorsa** sorun sabit bir sıralı kısım değildir; işçi ekledikçe artan bir yük vardır (iletişim, koordinasyon). İlk çalıştırmanın verisiyle:
+
+| Aşama | p = 2 | p = 4 |
+|---|---|---|
+| FP-Growth | 0.37 | **0.81** |
+| ALS | 0.34 | 0.47 |
+
+FP-Growth'ta *e* iki kattan fazla artıyor. Bu, shuffle yükü hipotezini destekleyen sayısal bir kanıt.
+
+### Event log: tahmin yerine ölçüm
+Spark her görev için ayrıntılı bir günlük (**event log**) tutabiliyor: kaç bayt shuffle edildi, ağdan veri beklemekle (**fetch wait**) ne kadar zaman geçti, Java'nın kullanılmayan belleği temizlemesi (**GC**, *garbage collection*) ne kadar sürdü, belleğe sığmayan veri diske taşındı mı (**spill**). Güncel benchmark FP-Growth ve ALS'yi ayrı **job group**'larda (iş grupları) çalıştırıyor ve `04b_parse_eventlogs.py` bu metrikleri aşama ve worker sayısına göre topluyor. "4 worker'da FP-Growth neden yavaşladı?" sorusu böylece tahminle değil, ölçümle cevaplanıyor.
 
 ---
 
@@ -437,10 +540,16 @@ mindmap
         Column pruning
       Dağıtım
         Hash partitioning
-        Data skew = 1.004
+        Yazmadan önce ölç
+        Key skew
       Ölçeklenme
         Speedup · Efficiency
-        Amdahl's Law
+        Amdahl · Karp-Flatt
+        Event log · shuffle · GC
+      Ölçüm disiplini
+        Like-for-like karşılaştırma
+        Warm-up · tekrar · medyan
+        Baseline
     Veri
       Instacart · implicit
       Amazon · explicit
@@ -450,13 +559,21 @@ mindmap
       Confidence
       Lift
       FP-tree · PFP
+      Holdout doğrulama
+      Aisle düzeyi kurallar
     ALS
       User-item matrix · sparsity
       Matrix factorization
       Latent factors = embedding
       L2 regularization
       Cold start
-      RMSE · MAE
+      RMSE · MAE · baseline
+      Coverage · Jaccard
+    Ranking
+      Next-basket · temporal split
+      Implicit ALS
+      Precision@K · NDCG@K
+      Popularity baselines
 ```
 
 ---

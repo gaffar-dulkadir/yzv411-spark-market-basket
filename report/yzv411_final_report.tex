@@ -21,6 +21,10 @@
 % Every number in this report is generated from outputs/ by
 % scripts/09_export_report_data.py. Values that have not been produced yet
 % render as a red "??". Do not type numbers by hand.
+% Generated table rows go straight into a tabular: \@@input (the TeX primitive) adds
+% nothing at the end of the file, while LaTeX's \input runs file hooks that would
+% start a new table cell before \bottomrule.
+\makeatletter\newcommand{\tablerows}[1]{\@@input #1.tex }\makeatother
 \input{generated/metrics}
 
 \begin{document}
@@ -130,7 +134,7 @@ The \emph{pipeline-level} footprint is a different quantity. It shrinks from \Ra
 \toprule
 \textbf{Table} & \textbf{CSV (MiB)} & \textbf{Parquet (MiB)} & \textbf{Size gain} & \textbf{CSV agg.\ (s)} & \textbf{Parquet agg.\ (s)} & \textbf{Speedup} \\
 \midrule
-\input{generated/tab_format}
+\tablerows{generated/tab_format}
 \bottomrule
 \end{tabular}
 \end{table*}
@@ -168,7 +172,7 @@ Lowering \texttt{minSupport} from 0.015 to 0.005 increases the number of frequen
 \toprule
 \textbf{minSupport} & \textbf{minConf} & \textbf{Itemsets} & \textbf{Rules} & \textbf{Time (s)} \\
 \midrule
-\input{generated/tab_fp_exp}
+\tablerows{generated/tab_fp_exp}
 \bottomrule
 \end{tabular}
 \end{table}
@@ -191,7 +195,7 @@ Two qualifications apply. First, all \RulesTotal{} rules map one product to one 
 \toprule
 \textbf{Antecedent} & \textbf{Consequent} & \textbf{Sup.} & \textbf{Conf.} & \textbf{Lift} \\
 \midrule
-\input{generated/tab_rules}
+\tablerows{generated/tab_rules}
 \bottomrule
 \end{tabular}
 \end{table}
@@ -216,7 +220,7 @@ Mining on aisles instead of products (\texttt{minSupport}=\AisleMinSup, \texttt{
 \toprule
 \textbf{Antecedent} & \textbf{Consequent} & \textbf{Lift (mined)} & \textbf{Lift (holdout)} & \textbf{Conf.\ (mined)} & \textbf{Conf.\ (holdout)} \\
 \midrule
-\input{generated/tab_holdout}
+\tablerows{generated/tab_holdout}
 \bottomrule
 \end{tabular}
 \end{table*}
@@ -230,7 +234,7 @@ Mining on aisles instead of products (\texttt{minSupport}=\AisleMinSup, \texttt{
 \toprule
 \textbf{Antecedent aisles} & \textbf{Consequent} & \textbf{Conf.} & \textbf{Lift} \\
 \midrule
-\input{generated/tab_aisle}
+\tablerows{generated/tab_aisle}
 \bottomrule
 \end{tabular}
 \end{table}
@@ -249,7 +253,7 @@ Explicit ALS~\cite{zhou2008als} (non-negative, \texttt{maxIter}=\AlsMaxIter, \te
 \toprule
 \textbf{rank} & \textbf{regParam} & \textbf{Validation RMSE} \\
 \midrule
-\input{generated/tab_als_tuning}
+\tablerows{generated/tab_als_tuning}
 \bottomrule
 \end{tabular}
 \end{table}
@@ -288,7 +292,7 @@ We score all unseen Instacart products for \CovUsers{} random users and take eac
 \toprule
 \textbf{User (activity)} & \textbf{Rank} & \textbf{Product} & \textbf{Pred.} \\
 \midrule
-\input{generated/tab_recs}
+\tablerows{generated/tab_recs}
 \bottomrule
 \end{tabular}
 \end{table}
@@ -306,7 +310,7 @@ Recommendation quality is a ranking question: does the model put the products a 
 \toprule
 \textbf{Model} & \textbf{P@K} & \textbf{R@K} & \textbf{NDCG@K} & \textbf{MAP@K} & \textbf{Items} \\
 \midrule
-\input{generated/tab_ranking}
+\tablerows{generated/tab_ranking}
 \bottomrule
 \end{tabular}
 \end{table}
@@ -320,7 +324,7 @@ Recommendation quality is a ranking question: does the model put the products a 
 \toprule
 \textbf{rank} & $\boldsymbol{\alpha}$ & \textbf{regParam} & \textbf{P@K} & \textbf{NDCG@K} & \textbf{Time (s)} \\
 \midrule
-\input{generated/tab_ranking_tuning}
+\tablerows{generated/tab_ranking_tuning}
 \bottomrule
 \end{tabular}
 \end{table}
@@ -341,7 +345,7 @@ Under Amdahl's law~\cite{amdahl1967} $e_p$ is constant. If $e_p$ grows with $p$,
 \toprule
 \textbf{Workers} & \textbf{Cores} & \textbf{FP-Growth (s)} & \textbf{ALS (s)} & \textbf{Total (s)} & \textbf{FP $S_p$} & \textbf{ALS $S_p$} & \textbf{Total $S_p$} & \textbf{FP $e_p$} & \textbf{ALS $e_p$} \\
 \midrule
-\input{generated/tab_bench}
+\tablerows{generated/tab_bench}
 \bottomrule
 \end{tabular}
 \end{table*}
@@ -358,14 +362,14 @@ From 1 to 2 workers the total time drops to \TotalTwo{}~s (speedup \SpeedupTotal
 
 \begin{table}[!t]
 \centering
-\caption{Per-Stage Event-Log Metrics (Mean over Runs)}
+\caption{Per-Stage Event-Log Metrics (Mean over Runs; W = Workers, Fetch = Shuffle Fetch Wait)}
 \label{tab:stage}
 \scriptsize
 \begin{tabular}{@{}llrrrrr@{}}
 \toprule
-\textbf{Env.} & \textbf{Stage} & \textbf{Workers} & \textbf{Shuffle (MB)} & \textbf{Fetch wait (s)} & \textbf{GC (s)} & \textbf{Spill (MB)} \\
+\textbf{Env.} & \textbf{Stage} & \textbf{W} & \textbf{Shuffle (MB)} & \textbf{Fetch (s)} & \textbf{GC (s)} & \textbf{Spill (MB)} \\
 \midrule
-\input{generated/tab_stage}
+\tablerows{generated/tab_stage}
 \bottomrule
 \end{tabular}
 \end{table}
@@ -382,7 +386,7 @@ The single-host results cannot separate parallel overhead from contention for on
 \toprule
 \textbf{Executors} & \textbf{Cores} & \textbf{FP-Growth (s)} & \textbf{ALS (s)} & \textbf{Total (s)} & \textbf{FP $S_p$} & \textbf{ALS $S_p$} & \textbf{Total $S_p$} & \textbf{FP $e_p$} & \textbf{ALS $e_p$} \\
 \midrule
-\input{generated/tab_bench_dataproc}
+\tablerows{generated/tab_bench_dataproc}
 \bottomrule
 \end{tabular}
 \end{table*}
@@ -413,7 +417,7 @@ Scaling out is one lever; configuring Spark is another. On the Standalone cluste
 \toprule
 \textbf{Workload} & \textbf{Setting} & \textbf{Time (s)} \\
 \midrule
-\input{generated/tab_spark_tuning}
+\tablerows{generated/tab_spark_tuning}
 \bottomrule
 \end{tabular}
 \end{table}
@@ -427,7 +431,7 @@ Scaling out is one lever; configuring Spark is another. On the Standalone cluste
 \toprule
 \textbf{Step} & \textbf{Plan} & \textbf{Shuffles} & \textbf{Broadcast joins} & \textbf{Sort-merge} & \textbf{Pruned} \\
 \midrule
-\input{generated/tab_plans}
+\tablerows{generated/tab_plans}
 \bottomrule
 \end{tabular}
 \end{table}
@@ -451,7 +455,7 @@ The same four operations (load the order lines, count baskets, baskets per produ
 \toprule
 \textbf{Operation} & \textbf{pandas} & \textbf{Spark} \\
 \midrule
-\input{generated/tab_single_node}
+\tablerows{generated/tab_single_node}
 \bottomrule
 \end{tabular}
 \end{table}

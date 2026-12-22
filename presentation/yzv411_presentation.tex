@@ -20,6 +20,10 @@
 \setbeamercolor{palette tertiary}{fg=white,bg=ituBlue!90}
 
 % All numbers come from outputs/ via scripts/09_export_report_data.py (red ?? = not generated yet)
+% Generated table rows go straight into a tabular: \@@input (the TeX primitive) adds
+% nothing at the end of the file, while LaTeX's \input runs file hooks that would
+% start a new table cell before \bottomrule.
+\makeatletter\newcommand{\tablerows}[1]{\@@input #1.tex }\makeatother
 \input{generated/metrics}
 
 \title[YZV411E Big Data Analytics]{Large Scale Market Basket and Product Recommendation System with Apache Spark}
@@ -141,7 +145,7 @@
                 \toprule
                 \textbf{minSup} & \textbf{minConf} & \textbf{Sets} & \textbf{Rules} & \textbf{s} \\
                 \midrule
-                \input{generated/tab_fp_exp}
+                \tablerows{generated/tab_fp_exp}
                 \bottomrule
             \end{tabular}
             \vspace{0.25cm}
@@ -204,7 +208,7 @@
             \toprule
             \textbf{Model} & \textbf{P@K} & \textbf{R@K} & \textbf{NDCG@K} & \textbf{MAP@K} & \textbf{Items} \\
             \midrule
-            \input{generated/tab_ranking}
+            \tablerows{generated/tab_ranking}
             \bottomrule
         \end{tabular}
     \end{center}
@@ -228,7 +232,7 @@
             \toprule
             \textbf{W} & \textbf{Cores} & \textbf{FP (s)} & \textbf{ALS (s)} & \textbf{Total (s)} & \textbf{FP $S_p$} & \textbf{ALS $S_p$} & \textbf{Total $S_p$} & \textbf{FP $e_p$} & \textbf{ALS $e_p$} \\
             \midrule
-            \input{generated/tab_bench}
+            \tablerows{generated/tab_bench}
             \bottomrule
         \end{tabular}
     \end{center}

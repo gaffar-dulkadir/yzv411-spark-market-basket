@@ -1,76 +1,166 @@
 """
-Shared helpers for all pipeline steps.
-
-Every step script previously duplicated the same path resolution and
-SparkSession configuration. Keeping it here guarantees that ETL, FP-Growth,
-ALS and the benchmark run with identical settings (review finding m9).
+Shared helpers for all pipeline steps: one SparkSession configuration, input
+checks, file-system helpers that work for local folders and gs:// buckets,
+query-plan capture and repeated timing.
 """
 
+from __future__ import annotations
+
 import json
-import os
+import shutil
 import statistics
+import subprocess
 import time
 from pathlib import Path
 
 from pyspark.sql import SparkSession
 
-
-def get_paths():
-    """Return (base_dir, data_dir, output_dir), honouring env overrides."""
-    base_dir = Path(os.environ.get("PROJECT_DIR", Path(__file__).resolve().parent.parent))
-    data_dir = Path(os.environ.get("DATA_DIR", base_dir / "data"))
-    output_dir = Path(os.environ.get("OUTPUT_DIR", base_dir / "outputs"))
-    output_dir.mkdir(parents=True, exist_ok=True)
-    return base_dir, data_dir, output_dir
+import settings as S
 
 
-def spark_master() -> str:
-    return os.environ.get("SPARK_MASTER", "spark://127.0.0.1:7077")
+# ----------------------------------------------------------------------
+# Start-up checks and the SparkSession
+# ----------------------------------------------------------------------
+def preflight_java() -> None:
+    """Stop early with a readable message if Spark cannot find Java (local runs only)."""
+    if S.RUN_MODE == "dataproc":
+        return
+    java = shutil.which("java")
+    out = subprocess.run([java, "-version"], capture_output=True, text=True) if java else None
+    line = next((l for l in ((out.stderr + out.stdout) if out else "").splitlines() if "version" in l), None)
+    if not line:
+        raise SystemExit("Java was not found. Run ./scripts/00_setup.sh (installs JDK 17 into .jdk/) "
+                         "and start scripts through ./scripts/run_spark.sh, which sets JAVA_HOME.")
 
 
-def get_spark(app_name: str, shuffle_partitions: int = 32, executor_memory: str | None = "1800m",
-              extra_conf: dict | None = None) -> SparkSession:
+def get_spark(app_name: str, shuffle_partitions: int | None = None, extra_conf: dict | None = None,
+              quiet: bool = False) -> SparkSession:
     """
-    Build the SparkSession used by every step.
+    Build the SparkSession used by every step and print what it runs on.
 
-    If SPARK_EVENT_LOG_DIR is set, Spark event logging is enabled so that
-    stage-level shuffle / GC metrics can be analysed afterwards (review finding Ö4).
-    Note: spark.driver.memory only takes effect when the driver JVM is started
-    by this Python process (scripts/run_spark.sh). Under spark-submit pass
-    --driver-memory instead (review finding Ö6).
+    - RUN_MODE=standalone: connect to the local Standalone cluster (scripts/cluster.sh)
+    - RUN_MODE=local:      local[*], every core of this machine, no cluster needed
+    - RUN_MODE=dataproc:   spark-submit on Dataproc decides the master (YARN)
     """
+    preflight_java()
     builder = (
-        SparkSession.builder
-        .appName(app_name)
-        .master(spark_master())
-        .config("spark.sql.shuffle.partitions", str(shuffle_partitions))
-        .config("spark.driver.memory", "3g")
+        SparkSession.builder.appName(app_name)
+        .config("spark.sql.shuffle.partitions", str(shuffle_partitions or S.SHUFFLE_PARTITIONS))
+        # Arrow makes toPandas() much faster (Recitation 3 §4.2, Recitation 4)
+        .config("spark.sql.execution.arrow.pyspark.enabled", "true")
+        .config("spark.ui.showConsoleProgress", "false")
     )
-    if executor_memory:
-        builder = builder.config("spark.executor.memory", executor_memory)
+    if S.RUN_MODE == "local":
+        builder = builder.master("local[*]").config("spark.driver.memory", S.DRIVER_MEMORY)
+    elif S.RUN_MODE == "standalone":
+        builder = (builder.master(S.SPARK_MASTER)
+                   .config("spark.driver.memory", S.DRIVER_MEMORY)
+                   .config("spark.executor.memory", S.EXECUTOR_MEMORY))
 
-    event_dir = os.environ.get("SPARK_EVENT_LOG_DIR")
+    event_dir = S.env_str("SPARK_EVENT_LOG_DIR", "")
     if event_dir:
-        Path(event_dir).mkdir(parents=True, exist_ok=True)
-        builder = (
-            builder
-            .config("spark.eventLog.enabled", "true")
-            .config("spark.eventLog.dir", Path(event_dir).resolve().as_uri())
-        )
+        if "://" not in event_dir:
+            Path(event_dir).mkdir(parents=True, exist_ok=True)
+            event_dir = Path(event_dir).resolve().as_uri()
+        builder = builder.config("spark.eventLog.enabled", "true").config("spark.eventLog.dir", event_dir)
 
     for key, value in (extra_conf or {}).items():
         builder = builder.config(key, str(value))
 
     spark = builder.getOrCreate()
-    spark.sparkContext.setLogLevel("WARN")
+    sc = spark.sparkContext
+    sc.setLogLevel(S.LOG_LEVEL)
+    # ALS ignores checkpointInterval unless a checkpoint directory exists (Lecture 8, ALS practical issues)
+    if "://" not in S.CHECKPOINT_DIR:
+        Path(S.CHECKPOINT_DIR).mkdir(parents=True, exist_ok=True)
+    sc.setCheckpointDir(S.CHECKPOINT_DIR)
+
+    if not quiet:
+        print("=" * 65)
+        print(f"{app_name}")
+        print(f"  Spark {spark.version} | mode {S.RUN_MODE} | master {sc.master} | "
+              f"parallelism {sc.defaultParallelism}")
+        print(f"  data {S.DATA_DIR} | sample fraction {S.SAMPLE_FRACTION} | UI {sc.uiWebUrl}")
+        print("=" * 65)
     return spark
 
 
+# ----------------------------------------------------------------------
+# File system: local folders and gs:// buckets through Hadoop's FileSystem API
+# ----------------------------------------------------------------------
+def _hadoop_path(spark: SparkSession, uri: str):
+    jvm = spark.sparkContext._jvm
+    path = jvm.org.apache.hadoop.fs.Path(uri)
+    return path, path.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration())
+
+
+def fs_exists(spark: SparkSession, uri: str) -> bool:
+    path, fs = _hadoop_path(spark, uri)
+    return bool(fs.exists(path))
+
+
+def fs_size_mib(spark: SparkSession, uri: str) -> float:
+    """Size of a file or folder in MiB (1024^2 bytes), local or in a bucket."""
+    path, fs = _hadoop_path(spark, uri)
+    return fs.getContentSummary(path).getLength() / (1024 * 1024)
+
+
+def finish(spark: SparkSession) -> None:
+    """
+    Release cached data and stop Spark. On Dataproc the driver's local outputs/
+    folder is first copied to OUTPUT_URI (a gs:// folder) so they survive the job.
+    """
+    output_uri = S.env_str("OUTPUT_URI", "")
+    if output_uri and S.OUTPUT_DIR.exists():
+        jvm = spark.sparkContext._jvm
+        dst, fs = _hadoop_path(spark, output_uri)
+        for f in S.OUTPUT_DIR.rglob("*"):
+            if f.is_file():
+                rel = f.relative_to(S.OUTPUT_DIR).as_posix()
+                fs.copyFromLocalFile(False, True, jvm.org.apache.hadoop.fs.Path(f.resolve().as_uri()),
+                                     jvm.org.apache.hadoop.fs.Path(f"{output_uri.rstrip('/')}/{rel}"))
+        print(f"Outputs copied to {output_uri}")
+    spark.catalog.clearCache()
+    spark.stop()
+
+
+def require_inputs(spark: SparkSession, uris: list, hint: str) -> None:
+    missing = [u for u in uris if not fs_exists(spark, u)]
+    if missing:
+        spark.stop()
+        raise SystemExit("Missing input(s):\n  " + "\n  ".join(missing) + f"\n{hint}")
+
+
+# ----------------------------------------------------------------------
+# Query plans: "measure, don't guess" (Lecture 7, explain())
+# ----------------------------------------------------------------------
+def save_plan(df, name: str, mode: str = "formatted") -> str:
+    """Write the physical plan of df to outputs/plans/<name>.txt and return it."""
+    plan = df.sparkSession.sparkContext._jvm.PythonSQLUtils.explainString(df._jdf.queryExecution(), mode)
+    plan_dir = S.OUTPUT_DIR / "plans"
+    plan_dir.mkdir(parents=True, exist_ok=True)
+    (plan_dir / f"{name}.txt").write_text(plan, encoding="utf-8")
+    return plan
+
+
+def plan_facts(plan: str) -> dict:
+    """The operators we care about in a plan: shuffles, broadcast joins and partition pruning."""
+    return {
+        "exchanges": plan.count("Exchange"),
+        "broadcast_hash_joins": plan.count("BroadcastHashJoin"),
+        "sort_merge_joins": plan.count("SortMergeJoin"),
+        "partition_filters": "PartitionFilters: [" in plan and "PartitionFilters: []" not in plan,
+    }
+
+
+# ----------------------------------------------------------------------
+# Timing and small output helpers
+# ----------------------------------------------------------------------
 def timed_repeats(fn, repeats: int = 5, warmup: bool = True) -> dict:
     """
-    Run fn() `repeats` times (after one discarded warm-up call) and return
-    median / mean / stdev / min / max in seconds. Single measurements were
-    one of the review findings (K2, Ö4).
+    Run fn() `repeats` times after one discarded warm-up call and return
+    median / mean / stdev / min / max in seconds. fn must end with an action,
+    otherwise only Spark's plan building is timed.
     """
     if warmup:
         fn()
@@ -89,17 +179,26 @@ def timed_repeats(fn, repeats: int = 5, warmup: bool = True) -> dict:
     }
 
 
-def dir_size_mib(path: Path) -> float:
-    """Size of a file or directory in MiB (1024^2 bytes) - review finding m4."""
-    if path.is_file():
-        return path.stat().st_size / (1024 * 1024)
-    total = sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
-    return total / (1024 * 1024)
+def output_path(name: str) -> Path:
+    S.OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    return S.OUTPUT_DIR / name
 
 
-def write_json(path: Path, payload: dict) -> None:
-    with open(path, "w") as f:
-        json.dump(payload, f, indent=2)
+def write_json(name_or_path, payload: dict) -> None:
+    path = name_or_path if isinstance(name_or_path, Path) else output_path(name_or_path)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, default=str)
+
+
+def write_rows_csv(name: str, rows: list, columns: list | None = None) -> None:
+    """Write a list of dicts as CSV (the 'results.append(...)' pattern of the recitations)."""
+    import csv
+    columns = columns or (list(rows[0].keys()) if rows else [])
+    with open(output_path(name), "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=columns, extrasaction="ignore")
+        writer.writeheader()
+        for r in rows:
+            writer.writerow({c: ("" if r.get(c) is None else r.get(c)) for c in columns})
 
 
 def max_min_ratio(counts) -> float:

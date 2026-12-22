@@ -88,6 +88,10 @@ def main(log_dir: Path = None, out_file: Path = None):
         print(f"No event logs found in {log_dir}")
         return 1
     rows = [r for p in logs for r in rows_for(p)]
+    skipped = len({r["app_id"] for r in rows if not r.get("workers")})
+    rows = [r for r in rows if r.get("workers")]   # only benchmark applications (name ...-<n>workers-rep<r>)
+    if skipped:
+        print(f"  skipped {skipped} non-benchmark application(s) in {log_dir}")
     with open(out_file, "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=FIELDS)
         writer.writeheader()

@@ -7,6 +7,8 @@ query-plan capture and repeated timing.
 from __future__ import annotations
 
 import json
+import os
+import re
 import shutil
 import statistics
 import subprocess
@@ -25,7 +27,8 @@ def preflight_java() -> None:
     """Stop early with a readable message if Spark cannot find Java (local runs only)."""
     if S.RUN_MODE == "dataproc":
         return
-    java = shutil.which("java")
+    java_home = os.environ.get("JAVA_HOME")
+    java = str(Path(java_home) / "bin" / "java") if java_home and (Path(java_home) / "bin").exists() else shutil.which("java")
     out = subprocess.run([java, "-version"], capture_output=True, text=True) if java else None
     line = next((l for l in ((out.stderr + out.stdout) if out else "").splitlines() if "version" in l), None)
     if not line:
@@ -144,12 +147,23 @@ def save_plan(df, name: str, mode: str = "formatted") -> str:
 
 
 def plan_facts(plan: str) -> dict:
-    """The operators we care about in a plan: shuffles, broadcast joins and partition pruning."""
+    """
+    The operators we care about in a plan: shuffles, broadcasts, join strategies, partition pruning.
+
+    A "formatted" plan lists every operator twice (tree + numbered details), so the
+    operators are counted from the numbered detail headers "(n) Name ..." only.
+    """
+    ops = re.findall(r"^\(\d+\) (\w+)", plan, flags=re.MULTILINE)
+    if not ops:   # other explain modes: one operator per tree line
+        ops = re.findall(r"^[\s:+\-*]*(\w+)", plan, flags=re.MULTILINE)
+    count = lambda name: sum(op == name for op in ops)  # noqa: E731
     return {
-        "exchanges": plan.count("Exchange"),
-        "broadcast_hash_joins": plan.count("BroadcastHashJoin"),
-        "sort_merge_joins": plan.count("SortMergeJoin"),
-        "partition_filters": "PartitionFilters: [" in plan and "PartitionFilters: []" not in plan,
+        "shuffle_exchanges": count("Exchange"),
+        "broadcast_exchanges": count("BroadcastExchange"),
+        "broadcast_hash_joins": count("BroadcastHashJoin"),
+        "broadcast_nested_loop_joins": count("BroadcastNestedLoopJoin"),
+        "sort_merge_joins": count("SortMergeJoin"),
+        "partition_filters": bool(re.search(r"PartitionFilters: \[[^\]]", plan)),
     }
 
 

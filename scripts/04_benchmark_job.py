@@ -57,6 +57,8 @@ def main():
     require_inputs(spark, [op_uri, unified_uri], "Run 01_etl_parquet.py first.")
     sc = spark.sparkContext
     app_id = sc.applicationId
+    if S.RUN_MODE == "local":   # local[*]: one process, every core of the machine
+        cores_per_worker = sc.defaultParallelism // max(num_workers, 1)
     print(f"Benchmark [{env}]: {num_workers} worker(s), {num_workers * cores_per_worker} cores | "
           f"rep {rep} | run #{run_order} | {app_id}")
 

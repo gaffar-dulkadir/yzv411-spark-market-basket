@@ -108,6 +108,7 @@ def main():
     # ------------------------------------------------------------------
     # Cost of schema inference on one table (Recitation 4 makes the same comparison)
     # ------------------------------------------------------------------
+    spark.read.text(ic("orders.csv")).limit(1).collect()   # warm-up: the first job of a session pays JVM start-up costs
     t0 = time.perf_counter()
     spark.read.csv(ic("orders.csv"), header=True, inferSchema=True)   # inference reads the whole file now
     infer_sec = time.perf_counter() - t0

@@ -17,8 +17,6 @@ An end-to-end distributed analytics pipeline built with **Apache Spark (PySpark)
 
 Every parameter lives in [`scripts/settings.py`](scripts/settings.py) and can be overridden with an environment variable of the same name. A guided tour of the results is in [`notebooks/walkthrough.ipynb`](notebooks/walkthrough.ipynb).
 
-The reviews that motivated the current methodology are in [docs/04_PROJE_REVIEW.md](docs/04_PROJE_REVIEW.md) (methodology) and [docs/05_DERS_UYUM_REVIEW.md](docs/05_DERS_UYUM_REVIEW.md) (alignment with the course lectures and recitations). Turkish onboarding docs are in [docs/](docs/).
-
 ---
 
 ## Project Structure
@@ -58,8 +56,7 @@ The reviews that motivated the current methodology are in [docs/04_PROJE_REVIEW.
 ├── notebooks/walkthrough.ipynb # guided tour: settings, plans, saved models, results
 ├── outputs/                    # metrics (CSV/JSON), figures/, plans/, eventlogs/
 ├── report/                     # IEEE report (.tex) + generated/ + figures/
-├── presentation/               # Beamer (.tex), .pptx, generated/, figures/
-└── docs/                       # Turkish onboarding docs and the project review
+└── presentation/               # Beamer (.tex), .pptx, generated/, figures/
 ```
 
 ---
@@ -168,4 +165,4 @@ For Overleaf, upload the whole `report/` (or `presentation/`) folder, **includin
 
 ## Results
 
-All results are produced by the scripts above and collected in `report/generated/metrics.json` after step 9. The numbers in the original submission came from an earlier version of the pipeline; see [docs/04_PROJE_REVIEW.md](docs/04_PROJE_REVIEW.md) for what changed. The current code has been run end to end only on synthetic data (smoke test); the full-data runs and the Dataproc runs still have to be done before the numbers in the report are final.
+All results are produced by the scripts above and collected in `report/generated/metrics.json` after step 9. The numbers in the original submission came from an earlier version of the pipeline. The current code has been run end to end only on synthetic data (smoke test); the full-data runs and the Dataproc runs still have to be done before the numbers in the report are final.

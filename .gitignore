@@ -10,3 +10,6 @@ report/*.aux
 report/*.log
 report/*.out
 report/*.toc
+
+# Team-internal notes (onboarding guides, reviews): kept locally, not published
+docs/

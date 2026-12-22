@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-time environment setup without root (review finding Ö7):
+# One-time environment setup without root:
 #   * Python venv in .venv via uv (pinned by uv.lock)
 #   * portable Temurin JDK 17 in .jdk (Spark 3.5 runs on Java 8/11/17)
 # Linux and macOS. On Windows use WSL2.

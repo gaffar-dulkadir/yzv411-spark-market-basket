@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Fetch the two raw datasets into data/raw/ and check that the expected files
-# exist (review finding Ö7: the data source and file names were undocumented).
+# Fetch the two raw datasets into data/raw/ and check that the expected files exist.
 #
 #   Instacart  - Kaggle dataset psparks/instacart-market-basket-analysis
 #                (needs the Kaggle CLI and ~/.kaggle/kaggle.json)

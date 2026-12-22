@@ -78,6 +78,8 @@ def get_spark(app_name: str, shuffle_partitions: int | None = None, extra_conf: 
         Path(S.CHECKPOINT_DIR).mkdir(parents=True, exist_ok=True)
     sc.setCheckpointDir(S.CHECKPOINT_DIR)
 
+    record_environment(spark, app_name)
+
     if not quiet:
         print("=" * 65)
         print(f"{app_name}")
@@ -86,6 +88,57 @@ def get_spark(app_name: str, shuffle_partitions: int | None = None, extra_conf: 
         print(f"  data {S.DATA_DIR} | sample fraction {S.SAMPLE_FRACTION} | UI {sc.uiWebUrl}")
         print("=" * 65)
     return spark
+
+
+def _host_memory_gib():
+    try:
+        return round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1024 ** 3, 1)
+    except (ValueError, OSError, AttributeError):   # not available on Windows
+        return None
+
+
+def _cpu_model():
+    try:
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            if line.startswith("model name"):
+                return re.sub(r"\s+", " ", line.split(":", 1)[1]).strip()
+    except OSError:
+        pass
+    import platform
+    return platform.processor() or None
+
+
+def record_environment(spark: SparkSession, app_name: str) -> None:
+    """
+    Append where this step ran to outputs/run_environment.json (one entry per app),
+    so the report states the hardware of the run that produced its numbers
+    instead of a hand-written description.
+    """
+    import platform
+    sc = spark.sparkContext
+    conf = sc.getConf()
+    entry = {
+        "run_mode": S.RUN_MODE,
+        "master": sc.master,
+        "default_parallelism": sc.defaultParallelism,
+        "spark_version": spark.version,
+        "driver_memory": conf.get("spark.driver.memory", None),
+        "executor_memory": conf.get("spark.executor.memory", None),
+        "host_logical_cpus": os.cpu_count(),
+        "host_memory_gib": _host_memory_gib(),
+        "cpu_model": _cpu_model(),
+        "os": f"{platform.system()} {platform.release()}",
+        "in_docker": Path("/.dockerenv").exists(),
+        "sample_fraction": S.SAMPLE_FRACTION,
+        "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    path = output_path("run_environment.json")
+    try:
+        data = json.loads(path.read_text()) if path.exists() else {}
+    except ValueError:
+        data = {}
+    data[app_name] = entry
+    path.write_text(json.dumps(data, indent=2))
 
 
 # ----------------------------------------------------------------------

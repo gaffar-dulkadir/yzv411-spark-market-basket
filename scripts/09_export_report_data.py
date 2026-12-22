@@ -58,6 +58,15 @@ def fx(x, d=2):
     return None if x is None else f"{float(x):.{d}f}x"
 
 
+def short_cpu(model):
+    """'Intel(R) Core(TM) i5-1035G1 CPU @ 1.00GHz' -> 'Intel Core i5-1035G1'."""
+    if not model:
+        return None
+    model = re.sub(r"\((R|TM|tm)\)", "", model)
+    model = re.split(r"\s+CPU\s*@|\s+@\s+|\s+with\s+", model)[0]
+    return re.sub(r"\s+", " ", model).strip()
+
+
 def tex_escape(s: str) -> str:
     repl = {"\\": r"\textbackslash{}", "&": r"\&", "%": r"\%", "$": r"\$", "#": r"\#",
             "_": r"\_", "{": r"\{", "}": r"\}", "~": r"\textasciitilde{}", "^": r"\textasciicircum{}"}
@@ -296,6 +305,28 @@ def collect(out: Path):
             v[f"{pre}Fetch{G}{W}"] = fnum(r["fetch_wait_sec"], 1)
             v[f"{pre}Gc{G}{W}"] = fnum(r["gc_sec"], 1)
 
+    # --- where the numbers were produced (run_environment.json, written by common.get_spark) ---
+    env = load_json(out / "run_environment.json")
+    main_env = next((e for k, e in env.items() if "02-FPGrowth" in k), None) or \
+        next((e for k, e in env.items() if "Benchmark" not in k), {})
+    bench_env = next((e for k, e in env.items() if k.startswith("YZV411-Benchmark-standalone")), {})
+    for pre, e in [("Env", main_env), ("BenchEnv", bench_env)]:   # executor memory: Standalone only
+        v[f"{pre}Cpu"] = short_cpu(g(e, "cpu_model"))
+        v[f"{pre}Threads"] = fint(g(e, "host_logical_cpus"))
+        v[f"{pre}MemGiB"] = fnum(g(e, "host_memory_gib"), 0)
+        v[f"{pre}Os"] = g(e, "os")
+        v[f"{pre}Docker"] = None if not e else ("inside Docker" if g(e, "in_docker") else "without containers")
+        v[f"{pre}DriverMem"] = g(e, "driver_memory")
+        v[f"{pre}ExecutorMem"] = g(e, "executor_memory")
+        v[f"{pre}Parallelism"] = fint(g(e, "default_parallelism"))
+        v[f"{pre}SparkVersion"] = g(e, "spark_version")
+    v["EnvMode"] = {"local": "local[*]", "standalone": "Spark Standalone",
+                    "dataproc": "Dataproc (YARN)"}.get(g(main_env, "run_mode"))
+    if bench is not None and "total_cores" in bench.columns:
+        sa = bench[bench["env"] == "standalone"]
+        if len(sa):
+            v["BenchCoresPerWorker"] = fint((sa["total_cores"] / sa["workers"]).median())
+
     # --- Spark configuration experiments (10) ---
     v["TuneCores"] = fint(g(st, "cores"))
     v["TuneRepeats"] = fint(g(st, "repeats"))
@@ -494,14 +525,24 @@ def macros_used(tex_dirs) -> set:
     names = set()
     for d in tex_dirs:
         for tex in Path(d).glob("*.tex"):
-            names |= set(re.findall(r"\\([A-Z][A-Za-z]+)", tex.read_text(encoding="utf-8")))
+            # the lookbehind skips a LaTeX line break before a capital letter, e.g. \\Instacart
+            names |= set(re.findall(r"(?<!\\)\\([A-Z][A-Za-z]+)", tex.read_text(encoding="utf-8")))
     return names
 
 
-def write_generated(target: Path, v: dict, t: dict, used: set = frozenset()):
+def run_flags(out: Path) -> dict:
+    """Which optional experiments produced results; the .tex files branch on \\if<Name>."""
+    bench = load_benchmarks(out)
+    envs = set() if bench is None else set(bench["env"].dropna())
+    return {"StandaloneBenchRun": "standalone" in envs, "DataprocRun": "dataproc" in envs}
+
+
+def write_generated(target: Path, v: dict, t: dict, used: set = frozenset(), flags: dict = None):
     target.mkdir(parents=True, exist_ok=True)
     with open(target / "metrics.tex", "w", encoding="utf-8", newline="\n") as f:
         f.write(PREAMBLE)
+        for name, on in (flags or {}).items():
+            f.write(f"\\newif\\if{name}\\{name}{'true' if on else 'false'}\n")
         for k in sorted(v):
             f.write(f"\\newcommand{{\\{k}}}{{{tex_value(v[k])}}}\n")
         # Values of an environment or step that has not run yet (e.g. Dataproc) are not in v at all.
@@ -528,8 +569,9 @@ def main():
     v = collect(out)
     t = tables(out, v)
     used = macros_used([report_dir, pres_dir])
+    flags = run_flags(out)
     for d in (report_dir, pres_dir):
-        write_generated(d / "generated", v, t, used)
+        write_generated(d / "generated", v, t, used, flags)
         if (out / "figures").exists():
             (d / "figures").mkdir(parents=True, exist_ok=True)
             for fig in (out / "figures").glob("*.*"):
@@ -538,6 +580,7 @@ def main():
     missing = sorted({k for k, val in v.items() if val is None} | (used - set(v) - LATEX_COMMANDS))
     empty = sorted(k for k, lines in t.items() if not lines)
     print(f"Exported {len(v)} values and {len(t)} tables to {report_dir / 'generated'} and {pres_dir / 'generated'}")
+    print("  results present: " + ", ".join(f"{k}={'yes' if on else 'no'}" for k, on in flags.items()))
     if missing:
         print(f"  {len(missing)} values still missing (shown as ?? in the PDF): {', '.join(missing)}")
     if empty:

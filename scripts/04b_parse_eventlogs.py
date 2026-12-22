@@ -1,9 +1,9 @@
 """
-Step 4b: Extract per-stage-group metrics from Spark event logs (review finding Ö4).
+Step 4b: per-stage-group metrics from Spark event logs.
 
-The report attributes the 4-worker FP-Growth slowdown to shuffle / I/O
-overhead on a single host. This script turns that hypothesis into data by
-aggregating, per benchmark application and job group ("fpgrowth" / "als"):
+"Measure, don't guess" (Lecture 7): instead of assuming why FP-Growth slows
+down with more workers, aggregate per benchmark application and job group
+("fpgrowth" / "als"):
 shuffle read/write volume, shuffle fetch-wait time, JVM GC time, executor
 run time and spilled bytes.
 
@@ -20,7 +20,7 @@ from collections import defaultdict
 from pathlib import Path
 
 MB = 1024 * 1024
-FIELDS = ["app_id", "app_name", "workers", "rep", "group", "tasks",
+FIELDS = ["app_id", "app_name", "env", "workers", "rep", "group", "tasks",
           "shuffle_read_mb", "shuffle_write_mb", "fetch_wait_sec", "shuffle_write_sec",
           "gc_sec", "executor_run_sec", "gc_share_of_run", "memory_spilled_mb", "disk_spilled_mb"]
 
@@ -61,11 +61,11 @@ def parse_log(path: Path):
 
 def rows_for(path: Path):
     app_id, app_name, agg = parse_log(path)
-    m = re.search(r"Benchmark-(\d+)workers-rep(\d+)", app_name or "")
-    workers, rep = (int(m.group(1)), int(m.group(2))) if m else (None, None)
+    m = re.search(r"Benchmark-(?:([a-z]+)-)?(\d+)workers-rep(\d+)", app_name or "")
+    env, workers, rep = ((m.group(1) or "standalone"), int(m.group(2)), int(m.group(3))) if m else (None, None, None)
     for group, g in sorted(agg.items()):
         yield {
-            "app_id": app_id, "app_name": app_name, "workers": workers, "rep": rep, "group": group,
+            "app_id": app_id, "app_name": app_name, "env": env, "workers": workers, "rep": rep, "group": group,
             "tasks": int(g["tasks"]),
             "shuffle_read_mb": round(g["shuffle_read"] / MB, 2),
             "shuffle_write_mb": round(g["shuffle_write"] / MB, 2),
@@ -97,4 +97,5 @@ def main(log_dir: Path = None, out_file: Path = None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # optional: 04b_parse_eventlogs.py <event log dir> <output csv>
+    sys.exit(main(*(Path(a) for a in sys.argv[1:3])))

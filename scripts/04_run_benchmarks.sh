@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Runs the benchmark workload for 1, 2 and 4 workers, REPEATS times each,
-# in a shuffled order per repetition (review finding Ö4: single, fixed-order
-# runs cannot separate scaling effects from noise / OS page-cache warm-up).
+# Runs the benchmark workload on the local Standalone cluster for 1, 2 and 4
+# workers, REPEATS times each, in a shuffled order per repetition: a single,
+# fixed-order run cannot separate the effect of the worker count from noise
+# and from the OS page cache warming up. The multi-machine version of this
+# script is scripts/dataproc/run_benchmarks.sh.
 set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,6 +13,8 @@ export PATH="$JAVA_HOME/bin:$PROJECT_DIR/.venv/bin:$PATH"
 export PYSPARK_PYTHON="$PROJECT_DIR/.venv/bin/python"
 export PYSPARK_DRIVER_PYTHON="$PROJECT_DIR/.venv/bin/python"
 export SPARK_MASTER="spark://127.0.0.1:7077"
+export RUN_MODE="standalone"
+export BENCH_ENV="standalone"
 export CORES_PER_WORKER="2"
 export SPARK_EVENT_LOG_DIR="$PROJECT_DIR/outputs/eventlogs"
 

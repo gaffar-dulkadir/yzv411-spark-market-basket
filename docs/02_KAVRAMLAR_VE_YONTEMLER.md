@@ -8,7 +8,7 @@
 1. [Apache Spark nasıl çalışır?](#1-apache-spark-nasıl-çalışır)
 2. [Parquet: Neden CSV'den hızlı?](#2-parquet-neden-csvden-hızlı)
 3. [Hash partitioning ve data skew](#3-hash-partitioning-ve-data-skew)
-4. [Makine öğrenmesinin temel fikirleri (Deep Learning dersiyle bağlantı)](#4-makine-öğrenmesinin-temel-fikirleri-deep-learning-dersiyle-bağlantı)
+4. [Makine öğrenmesinin temel fikirleri (Lecture 8: MLlib)](#4-makine-öğrenmesinin-temel-fikirleri-lecture-8-mllib)
 5. [Alım sayısını puana çevirmek (implicit → explicit)](#5-alım-sayısını-puana-çevirmek-implicit--explicit)
 6. [FP-Growth: "Bunu alan şunu da aldı"](#6-fp-growth-bunu-alan-şunu-da-aldı)
 7. [ALS: Kişiye özel öneri](#7-als-kişiye-özel-öneri)
@@ -58,10 +58,23 @@ Diyelim ki `groupBy("order_id")` dediniz: her siparişin ürünlerini bir araya 
 ### Cache
 Aynı DataFrame'i birden çok kez kullanacaksanız Spark her seferinde baştan hesaplar (lazy olduğu için). `.cache()` ise "bunu ilk hesapladığında RAM'de tut" demek. FP-Growth scriptimizde sepet tablosu 4 farklı deneyde kullanıldığı için `cache()` edildi.
 
+### Planı okumak: `explain()`, broadcast join ve AQE
+Spark **lazy** (tembel) çalışıyor: `filter`, `join`, `groupBy` gibi **transformation**'lar sadece bir plan kuruyor; `count()`, `collect()`, `write` gibi bir **action** gelene kadar hiçbir şey hesaplanmıyor (Lecture 7). Kurulan planı `df.explain("formatted")` ile görebiliyoruz (s.28). Planda üç şeye bakıyoruz:
+
+- **`Exchange`**: bir shuffle. Her `Exchange` verinin ağ üzerinden yeniden dağıtılması demek, yani pahalı.
+- **`BroadcastHashJoin`** vs **`SortMergeJoin`** (s.31): Küçük bir tabloyla (ör. 50 bin satırlık ürün listesi) büyük bir tabloyu (33 milyon sipariş satırı) birleştirirken küçük tabloyu her işçiye **kopyalamak** (*broadcast*) büyük tabloyu hiç shuffle etmemeyi sağlar. İki taraf da büyükse Spark iki tarafı da anahtara göre shuffle edip sıralar (*sort-merge*). `F.broadcast(df)` ile Spark'a ipucu veriyoruz.
+- **`PartitionFilters`**: Veri diske `partitionBy("eval_set")` ile yazıldıysa (`eval_set=prior/`, `eval_set=train/` klasörleri) `filter(eval_set == "train")` sorgusu diğer klasörü hiç okumaz. Buna **partition pruning** (bölüm budama) deniyor (s.80).
+
+**AQE** (*Adaptive Query Execution*, uyarlamalı sorgu yürütme, s.30): Spark 3'ten beri açık. Shuffle'dan sonra gerçek veri boyutlarına bakıp planı çalışırken düzeltiyor: çok küçük parçaları birleştiriyor (*coalesce*), uygunsa join'i broadcast'e çeviriyor. `10_spark_tuning_experiments.py` bunların hepsini ölçüyor: shuffle partition sayısı × AQE açık/kapalı, sort-merge vs broadcast, Arrow ile/Arrowsuz `toPandas()`, cache vs tekrar okuma. Planlar `outputs/plans/` altına kaydediliyor.
+
+**Arrow**: Spark'tan pandas'a veri aktarırken (`toPandas()`) satırları tek tek Python nesnesine çevirmek yerine sütun bloklarını olduğu gibi kopyalayan bir bellek formatı. `common.get_spark()` Arrow'u açıyor; bu yüzden Docker imajında ve `pyproject.toml`'da `pyarrow` var.
+
 ### Bizim projede
-- Driver bizim `scripts/0X_*.py` dosyalarımız. Her biri `SparkSession.builder...master("spark://127.0.0.1:7077")` ile Master'a bağlanıyor.
-- `spark.sql.shuffle.partitions = 32`: shuffle sonrasında verinin kaç parçaya bölüneceğini belirliyor.
+- Tüm ayarlar tek dosyada: [`scripts/settings.py`](../scripts/settings.py). Her ayar aynı adlı bir ortam değişkeniyle (*environment variable*) değiştirilebiliyor, ör. `SAMPLE_FRACTION=0.05` ile kullanıcıların %5'iyle hızlı deneme. Recitation notebook'larındaki "SETTINGS" hücresinin karşılığı.
+- Driver bizim `scripts/0X_*.py` dosyalarımız. Nereye bağlanacakları `RUN_MODE` ile belirleniyor: `standalone` (yerel kümedeki Master, `spark://127.0.0.1:7077`), `local` (`local[*]`, küme yok, tüm çekirdekler tek süreçte) veya `dataproc` (Google Cloud'da YARN; master'ı `spark-submit` seçiyor).
+- `spark.sql.shuffle.partitions = 32`: shuffle sonrasında verinin kaç parçaya bölüneceği. Varsayılan 200, 4–8 çekirdek için çok fazla; 10. adım bunu ölçüyor.
 - `spark.executor.memory = 1800m`: her işçinin kullanabileceği RAM. **Executor**, Worker'ın içinde bizim işimizi fiilen çalıştıran süreç.
+- Her script açılışta bir **banner** basıyor (Spark sürümü, mod, master, paralellik, veri yolu, UI adresi) ve Java kurulu değilse JVM'i başlatmadan anlaşılır bir hatayla duruyor (*preflight*).
 
 ---
 
@@ -165,40 +178,45 @@ Güncel kod iki şeyi ölçüyor:
 1. **Hash partition dengesi:** `repartition`'dan hemen sonra, yazmadan önce.
 2. **Key skew (anahtar çarpıklığı):** Hash **anahtarları** dengeler, **satırları** dengelemez. Tek bir kullanıcının çok fazla satırı varsa o kullanıcının düştüğü partition şişer. Bu yüzden en aktif %1'lik kullanıcıların toplam satırların ne kadarını taşıdığı da raporlanıyor.
 
-> 💡 Bir ders daha: Düz `write.parquet` bölme bilgisini dosyaya kaydetmiyor. FP-Growth `order_id`'ye göre, ALS ise kendi bloklarına göre veriyi zaten yeniden dağıtıyor. Bu yüzden `user_id` ile bölmek sonraki adımları hızlandırmıyor, sadece yazma görevlerini dengeliyor. Bölmeyi kalıcı yapmak için **bucketing** (`bucketBy`) gerekir.
+> 💡 Bir ders daha: `repartition(16, "user_id")` bellekteki bölmeyi belirliyor ama `write.parquet` bu bilgiyi dosyaya kaydetmiyor. FP-Growth `order_id`'ye göre, ALS ise kendi bloklarına göre veriyi zaten yeniden dağıtıyor. Bu yüzden `user_id` ile bölmek sonraki adımları hızlandırmıyor, sadece yazma görevlerini dengeliyor. Diskte işe yarayan bölme, sonradan **filtrelenen** sütuna göre olanı: sipariş satırları `partitionBy("eval_set")`, birleşik tablo `partitionBy("source")` ile yazılıyor. `eval_set == "prior"` filtresi planda `PartitionFilters` olarak görünüyor ve `train` klasörü hiç okunmuyor ([bölüm 1](#planı-okumak-explain-broadcast-join-ve-aqe)).
 
 ---
 
-## 4. Makine öğrenmesinin temel fikirleri (Deep Learning dersiyle bağlantı)
+## 4. Makine öğrenmesinin temel fikirleri (Lecture 8: MLlib)
 
-Projenin ikinci yarısı (özellikle ALS) bir **machine learning** (makine öğrenmesi) problemi. Deep Learning dersinin Lecture 2 ("Fundamentals") ve Lecture 3 ("Neural Networks, Training") notlarında geçen kavramların hepsi burada da var:
+Projenin ikinci yarısı (FP-Growth ve özellikle ALS) bir **machine learning** (makine öğrenmesi) problemi. Big Data dersinin **Lecture 8 (Spark MLlib)** notları bu işi bir **ML workflow** (iş akışı) olarak anlatıyor (s.5): veriyi hazırla → böl → modeli eğit → **validation** (doğrulama) verisinde ayar seç → **test** verisinde bir kez ölç → modeli kaydet. Bizim pipeline tam olarak bu sırayı izliyor:
 
 ```mermaid
 flowchart TD
     DATA["📊 Veri<br/>(user, item, puan)"] --> SPLIT{"Train / Test Split<br/>%80 / %20"}
-    SPLIT -->|"%80"| TRAIN["Training set<br/>Model buradan öğrenir"]
-    SPLIT -->|"%20"| TEST["Test set<br/>Modelin hiç görmediği veri"]
-    TRAIN --> MODEL["Model<br/>(ALS: user ve item vektörleri)"]
-    HP["Hyperparameter'lar<br/>rank=10, maxIter=10, regParam=0.1<br/>(insan seçer)"] --> MODEL
-    MODEL --> LOSS["Loss function<br/>tahmin ile gerçek arasındaki fark²<br/>+ regularization cezası"]
-    LOSS -->|"Parametreleri güncelle,<br/>tekrar et"| MODEL
-    MODEL --> PRED["Test set üzerinde tahmin"]
-    TEST --> EVAL["Değerlendirme<br/>RMSE, MAE"]
-    PRED --> EVAL
+    SPLIT -->|"%80"| TRAIN["Training set"]
+    SPLIT -->|"%20"| TEST["Test set<br/>en sonda, bir kez"]
+    TRAIN --> SAMPLE["Train'den örneklem<br/>(TUNE_SAMPLE_FRACTION)"]
+    SAMPLE --> TVS{"TrainValidationSplit<br/>train içinde %80 / %20"}
+    GRID["Hyperparameter grid<br/>rank × regParam"] --> TVS
+    TVS -->|"validation RMSE'si en iyi ayar"| BEST["Seçilen ayar"]
+    BEST --> FIT["Tüm train ile yeniden eğit<br/>(refit)"]
+    TRAIN --> FIT
+    FIT --> SAVE["Modeli kaydet<br/>data/models/als_explicit"]
+    FIT --> EVAL["Test: RMSE, MAE<br/>baseline ve varsayılan ayarla karşılaştır"]
+    TEST --> EVAL
 ```
 
 Her kavramın bizim projedeki karşılığı:
 
-- **Supervised learning** (denetimli öğrenme): Modele hem girdiyi hem de doğru cevabı veriyoruz ("kullanıcı 31310, ürün 43553 → gerçek puan 4.2"), model de bu eşleşmeyi öğreniyor. Bizim problem aslında bir **regression** (regresyon), yani sınıf değil sürekli bir sayı (puan) tahmini. Lecture 2'deki linear regression ile aynı aile.
-- **Model parameters** (model parametreleri): Modelin eğitim sırasında kendisinin ayarladığı sayılar. Sinir ağında bunlar ağırlıklar (*weights*), ALS'de ise her kullanıcı ve ürün için öğrenilen vektörler.
-- **Hyperparameters** (hiperparametreler): Eğitim başlamadan önce **bizim** seçtiğimiz ayarlar: `rank`, `maxIter`, `regParam`, FP-Growth'taki `minSupport` ve `minConfidence`. Model bunları kendisi öğrenmiyor.
-- **Loss function** (kayıp fonksiyonu): Modelin ne kadar yanıldığını tek bir sayıyla ifade eden fonksiyon. Eğitim, bu sayıyı küçültmeye çalışmaktan ibaret. ALS, Lecture 2'deki **SSE**'ye (*Sum of Squared Errors*, hataların karelerinin toplamı) çok benzeyen bir loss kullanıyor.
-- **Train/test split**: Modeli verinin %80'iyle eğitip kalan %20'yle sınadık. Neden? Bir öğrenciyi çalıştığı soruların aynısıyla sınarsanız ezber yapıp yapmadığını anlayamazsınız. Test seti modelin **görmediği** sorular.
-- **Overfitting** (aşırı öğrenme / ezberleme): Model eğitim verisini ezberler, yeni veride kötü sonuç verir. Lecture 2'deki *bias-variance* tartışmasının konusu bu.
-- **Regularization** (düzenlileştirme): Overfitting'e karşı, büyük parametre değerlerini cezalandıran ek bir terim. Lecture 3'te sinir ağları için anlatılan **L2 regularization** ALS'de de aynen var: `regParam = 0.1`.
-- **Evaluation metric** (değerlendirme ölçütü): Test setinde ne kadar iyi olduğumuzu raporlayan sayı. Biz **RMSE** ve **MAE** kullandık ([bölüm 7.5](#75-başarıyı-ölçmek-rmse-ve-mae)).
+- **Supervised learning** (denetimli öğrenme): Modele hem girdiyi hem de doğru cevabı veriyoruz ("kullanıcı 31310, ürün 43553 → gerçek puan 4.2"), model de bu eşleşmeyi öğreniyor. Explicit ALS aslında bir **regression** (regresyon), yani sınıf değil sürekli bir sayı (puan) tahmini. FP-Growth ise doğru cevabı olmayan, **unsupervised** (denetimsiz) bir örüntü bulma yöntemi.
+- **Model parameters** (model parametreleri): Modelin eğitim sırasında kendisinin ayarladığı sayılar. ALS'de bunlar her kullanıcı ve ürün için öğrenilen vektörler.
+- **Hyperparameters** (hiperparametreler): Eğitimden önce **bizim** verdiğimiz ayarlar: `rank`, `maxIter`, `regParam`, implicit ALS'deki `alpha`, FP-Growth'taki `minSupport` ve `minConfidence`. Model bunları kendisi öğrenmiyor; bu yüzden ayrı bir veriyle **seçmemiz** gerekiyor.
+- **Loss function** (kayıp fonksiyonu): Modelin ne kadar yanıldığını tek bir sayıyla ifade eden fonksiyon. ALS, tahmin ile gerçek puan arasındaki farkların karelerinin toplamını (artı bir ceza terimini) küçültüyor.
+- **Train / validation / test** (Lecture 8, s.89): Üç ayrı rol. **Train** ile model öğrenir. **Validation** ile hiperparametreler seçilir. **Test**, seçim bittikten sonra **bir kez** kullanılır. Neden üç? Hiperparametreyi test setine bakarak seçersek test seti de "eğitime karışmış" olur ve ölçtüğümüz başarı iyimser çıkar. Bir öğrenciye sınav sorularını önceden göstermek gibi.
+- **TrainValidationSplit** ve **CrossValidator** (s.91-93): MLlib'in bu seçimi otomatik yapan araçları. Her ayar için modeli eğitip validation'da bir **evaluator** (s.90, ör. `RegressionEvaluator`, RMSE) ile ölçüyorlar ve en iyisini döndürüyorlar. CrossValidator veriyi k parçaya bölüp k kez eğittiği için k kat pahalı; biz tek bölmeli `TrainValidationSplit` kullanıyoruz.
+- **Önce örneklem, sonra tam veri** (s.94): Izgarayı (grid) tüm 13 milyon satırda denemek saatler sürerdi. Ders notundaki öneriyle ayarı verinin bir örnekleminde (`TUNE_SAMPLE_FRACTION`) seçiyor, sonra seçilen ayarla **tüm** train üzerinde bir kez eğitiyoruz.
+- **Overfitting** (aşırı öğrenme / ezberleme): Model eğitim verisini ezberler, yeni veride kötü sonuç verir. Validation skoru train skorundan çok kötüyse bunun işareti.
+- **Regularization** (düzenlileştirme): Overfitting'e karşı büyük parametre değerlerini cezalandıran ek terim: ALS'deki `regParam`. Izgaradaki 0.05 / 0.1 / 0.3 değerleri bu cezanın gücü.
+- **Evaluation metric** (değerlendirme ölçütü): Explicit ALS için **RMSE** ve **MAE** ([bölüm 7.5](#75-başarıyı-ölçmek-rmse-mae-ve-baseline)), sıralama görevi için **NDCG@K** ve **Precision@K** ([bölüm 7.7](#77-öneri-kalitesini-ölçmek-sıralama-metrikleri)).
+- **Model persistence** (s.95): Eğitilen modeller `model.write().overwrite().save(...)` ile `data/models/` altına kaydediliyor; walkthrough notebook'u bunları `ALSModel.load(...)` ile yeniden eğitmeden açıyor.
 
-> 💡 **Deep learning'den farkı:** Derin öğrenmede parametreler **gradient descent** ile güncellenir: loss'un türevi (eğimi) hesaplanır (Lecture 3b'deki *backpropagation*) ve parametreler küçük adımlarla "yokuş aşağı" itilir. ALS bunu yapmıyor. Her adımda kapalı formda, yani tek bir formülle tam çözümü bulduğu bir **least squares** (en küçük kareler) problemi çözüyor. Bu sayede çok hızlı ve dağıtık çalışmaya çok uygun ([bölüm 7.3](#73-alternating-least-squares-neden-alternating)).
+> 💡 **Neden MLlib, neden scikit-learn değil?** Lecture 8 (s.12) bu üçünü yan yana koyuyor: **scikit-learn** tek makinede, belleğe sığan veri için hızlı ve zengin; **MLlib** veri birden çok makineye bölündüğünde aynı algoritmaları dağıtık çalıştırıyor; derin öğrenme kütüphaneleri ise GPU'da sinir ağı eğitmek için. Bizim veri tek makineye sığıyor (bkz. 08 adımı), bu yüzden proje "pandas yetmez" demiyor; aynı kodun veri ve küme büyüdüğünde nasıl ölçeklendiğini ölçüyor. ALS'nin dağıtık çalışmaya uygun olmasının sebebi de algoritmanın kendisi: her adımda kullanıcıları (veya ürünleri) birbirinden bağımsız, kapalı formda bir **least squares** (en küçük kareler) problemiyle çözüyor, bu yüzden her executor kendi kullanıcı bloğunu ayrı hesaplayabiliyor ([bölüm 7.3](#73-alternating-least-squares-neden-alternating)).
 
 ---
 
@@ -306,7 +324,7 @@ flowchart LR
 `minConfidence` sadece en son aşamada kuralları süzüyor, ağaç kurma maliyetini değiştirmiyor. Bu yüzden 0.20 ile 0.30 arasında süre neredeyse aynı kaldı.
 
 ### Kurallar gerçekten işe yarıyor mu? Holdout doğrulama
-Kuralları bulduğumuz veriyle sınarsak, model sadece **ezberlediğini** tekrar etmiş olabilir. Bu DL dersindeki **overfitting** kavramının aynısı. Çözüm de aynı: modelin görmediği veriyle sınamak (**holdout**, kenara ayrılmış veri). Instacart bunu doğal olarak sağlıyor: her kullanıcının son siparişi (`eval_set = train`) ayrı tutulmuş.
+Kuralları bulduğumuz veriyle sınarsak, model sadece **ezberlediğini** tekrar etmiş olabilir. Bu, makine öğrenmesindeki **overfitting** kavramının aynısı ([bölüm 4](#4-makine-öğrenmesinin-temel-fikirleri-lecture-8-mllib)). Çözüm de aynı: modelin görmediği veriyle sınamak (**holdout**, kenara ayrılmış veri). Instacart bunu doğal olarak sağlıyor: her kullanıcının son siparişi (`eval_set = train`) ayrı tutulmuş.
 
 ```mermaid
 flowchart LR
@@ -372,7 +390,7 @@ flowchart LR
     VV --> P["Boş hücre tahmini =<br/>kullanıcı vektörü · ürün vektörü"]
 ```
 
-> 💡 **Deep Learning bağlantısı:** Bu kullanıcı ve ürün vektörleri, derin öğrenmede **embedding** dediğimiz şeyin ta kendisi. Embedding, bir nesneyi (kelime, kullanıcı, ürün) benzerlerinin uzayda birbirine yakın düştüğü bir sayı vektörüyle temsil etmek demek. Lecture 1'deki "Deep **Representation** Learning" başlığı tam bu fikri anlatıyor: veriyi işe yarar bir **representation**'a (temsile) dönüştürmek.
+> 💡 Bu kullanıcı ve ürün vektörlerine genel olarak **embedding** de deniyor: bir nesneyi (kullanıcı, ürün, kelime), benzerlerinin uzayda birbirine yakın düştüğü bir sayı vektörüyle temsil etmek. Benzer zevkteki kullanıcıların vektörleri birbirine yakın, birlikte alınan ürünlerin vektörleri de birbirine yakın çıkıyor. MLlib'in `ALSModel`'i bu vektörleri `userFactors` ve `itemFactors` tabloları olarak saklıyor.
 
 ### 7.3 Alternating Least Squares: Neden "alternating"?
 Hedefimiz, bilinen puanlar için tahmin ile gerçek arasındaki farkı küçültmek. Loss fonksiyonu:
@@ -383,7 +401,7 @@ $$\text{Loss} = \sum_{(u,i)\ \text{bilinen}} \big(r_{ui} - \mathbf{u}_u \cdot \m
 
 Sorun şu: hem **U** hem de **V** bilinmiyor ve çarpım halindeler. Bu durumda problem zorlaşıyor (matematikte *non-convex* problem deniyor). ALS'nin hilesi şu:
 
-- **V'yi sabit tutarsanız**, her kullanıcı vektörünü bulmak sıradan bir **linear regression** problemine dönüşüyor (Lecture 2'deki gibi). Bu problemin tek bir formülle tam çözümü var: **least squares** (en küçük kareler).
+- **V'yi sabit tutarsanız**, her kullanıcı vektörünü bulmak sıradan bir **linear regression** (doğrusal regresyon) problemine dönüşüyor. Bu problemin tek bir formülle tam çözümü var: **least squares** (en küçük kareler).
 - Sonra **U'yu sabit tutup** V'yi aynı şekilde çözüyorsunuz.
 - Bu iki adımı **sırayla tekrarlıyorsunuz** (*alternating* = dönüşümlü).
 
@@ -401,12 +419,16 @@ flowchart TD
 ### 7.4 Bizim ALS ayarlarımız
 | Parametre | Değer | Anlamı |
 |---|---|---|
-| `rank` | 10 | Her kullanıcı ve ürün 10 latent factor ile temsil ediliyor |
+| `rank` | ızgaradan seçiliyor (`ALS_RANK_GRID`, varsayılan 10, 32) | Her kullanıcı ve ürün kaç latent factor ile temsil ediliyor |
 | `maxIter` | 10 | A–B döngüsü 10 tur dönüyor (benchmark'ta 5) |
-| `regParam` | 0.1 | L2 regularization gücü (λ) |
+| `regParam` | ızgaradan seçiliyor (`ALS_REG_GRID`, varsayılan 0.05, 0.1, 0.3) | L2 regularization gücü (λ) |
 | `nonnegative` | True | Faktörler negatif olamaz. Böylece yorumlanması kolaylaşıyor |
 | `coldStartStrategy` | "drop" | Aşağıda açıklanıyor |
 | `seed` | 42 | Rastgele başlangıcın her çalıştırmada aynı olması, yani sonuçların tekrarlanabilmesi (**reproducibility**) için |
+
+**Ayar nasıl seçiliyor?** [Bölüm 4](#4-makine-öğrenmesinin-temel-fikirleri-lecture-8-mllib)'teki akışla: train'in bir örnekleminde `TrainValidationSplit` her `rank × regParam` kombinasyonunu deniyor (`outputs/als_tuning.csv`), en iyisi tüm train'de yeniden eğitiliyor ve `data/models/als_explicit` altına kaydediliyor. Test setinde **üç** model aynı satırlarda karşılaştırılıyor: ortalama baseline, varsayılan ayar (rank 10, regParam 0.1) ve seçilen ayar (`outputs/als_results.csv`). ALS uzun döngülerde soy ağacı (*lineage*) şişmesin diye ara sonuçları bir **checkpoint** klasörüne yazıyor (`spark.sparkContext.setCheckpointDir`, Lecture 8 s.85).
+
+Bu bölmenin **rastgele** (`randomSplit`) olduğuna dikkat: puan tahmininde iki kaynağın ortak bir zaman ekseni yok. Zamana göre bölme sıralama görevinde ([bölüm 7.7](#77-öneri-kalitesini-ölçmek-sıralama-metrikleri)) yapılıyor.
 
 **Cold start problem** (soğuk başlangıç problemi): Bir kullanıcı ya da ürün test setinde var ama eğitim setinde hiç yoksa, model onun için bir vektör öğrenmemiş demektir ve tahmin `NaN` (*Not a Number*, tanımsız) olur. `"drop"` bu satırları değerlendirmeden çıkarıyor. Bizde 5,590,165 test satırının **4,635,273**'ü değerlendirildi, yani yaklaşık %17'si cold start yüzünden düştü.
 
@@ -445,6 +467,21 @@ RMSE "puanı ne kadar doğru tahmin ettik?" sorusunu cevaplıyor. Ama bir öneri
 > Kullanıcının geçmiş siparişlerine (`prior`) bakarak, **son siparişinde** (`train`) hangi ürünlerin olacağını tahmin et. Her kullanıcı için 10 ürünlük bir liste ver.
 
 Bu göreve **next-basket prediction** (bir sonraki sepeti tahmin etme) deniyor. Zamana göre bölme (**temporal split**) olduğu için gelecek bilgisi geçmişe sızmıyor. Rastgele bölmede (`randomSplit`) ise bu garanti yok.
+
+Implicit ALS'nin ayarlarını (`rank`, `alpha`, `regParam`) seçmek için test siparişine bakamayız. Bu yüzden zamanı bir adım daha geriye kaydırıp bir **validation** siparişi oluşturuyoruz:
+
+```mermaid
+flowchart LR
+    subgraph U["Bir kullanıcının siparişleri (zamana göre)"]
+        direction LR
+        O1["1. sipariş"] --> O2["..."] --> OK["sondan bir önceki<br/>(son prior)"] --> OT["son sipariş<br/>(eval_set = train)"]
+    end
+    O1 -.->|"ayar seçimi: eğitim"| TUNE["tuning-train"]
+    OK -.->|"ayar seçimi: ölçüm"| VAL["validation<br/>NDCG@10 ile en iyi ayar"]
+    OT -.->|"bir kez, en sonda"| TEST["test"]
+```
+
+Seçilen ayarla model tüm `prior` siparişlerle yeniden eğitiliyor ve test siparişinde bir kez ölçülüyor. Izgara sonuçları `outputs/ranking_tuning.csv`'de, model `data/models/als_implicit` altında.
 
 Kullanılan **ranking metrics** (sıralama metrikleri), K = 10 için:
 

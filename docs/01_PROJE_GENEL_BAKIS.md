@@ -8,14 +8,15 @@
 > 2. [02_KAVRAMLAR_VE_YONTEMLER.md](02_KAVRAMLAR_VE_YONTEMLER.md): kullanılan her yöntemin sıfırdan, örnekle anlatımı
 > 3. [03_KOD_REHBERI_VE_SONUCLAR.md](03_KOD_REHBERI_VE_SONUCLAR.md): her scriptin ne yaptığı, nasıl çalıştırıldığı, sonuçların nasıl okunacağı
 > 4. [04_PROJE_REVIEW.md](04_PROJE_REVIEW.md): PR-review tarzında bütün projenin incelemesi (bulgular, kanıtlar, çözümler) ve bu bulguların nasıl uygulandığı
+> 5. [05_DERS_UYUM_REVIEW.md](05_DERS_UYUM_REVIEW.md): projenin dersin Lecture 7–8 ve recitation'larıyla karşılaştırılması ve yapılan değişiklikler
 
 ---
 
 ## 0. Önce iki not
 
-**Bu proje hangi ders için?** Klasör `DeepLearning` dizininin içinde duruyor, ama proje belgelerinin hepsinde ders adı **YZV411E – Big Data Analytics** olarak geçiyor. Yani projenin asıl konusu derin öğrenme (*deep learning*, çok katmanlı yapay sinir ağları) değil, **büyük veri** (*big data*) üzerinde **dağıtık** (*distributed*, işi birden çok bilgisayara veya işlemciye bölen) makine öğrenmesi. İki alan birbirine çok yakın: DL ders notlarındaki **loss function**, **train/test split**, **overfitting** ve **regularization** kavramlarının hepsi burada da kullanılıyor. ALS modelinin öğrendiği vektörler de derin öğrenmedeki **embedding** kavramının ta kendisi ([02'de](02_KAVRAMLAR_VE_YONTEMLER.md) ayrıca anlatılıyor).
+**Bu proje hangi ders için?** **YZV411E – Big Data Analytics** dersinin dönem projesi (klasörün `DeepLearning` dizininde durması tesadüf). Konusu **büyük veri** (*big data*) üzerinde **dağıtık** (*distributed*, işi birden çok bilgisayara veya işlemciye bölen) veri işleme ve makine öğrenmesi. Dersin iki konusu projenin omurgası: **Lecture 7** (Spark DataFrame'leri ve Spark SQL: şema, lazy evaluation, `explain()`, join stratejileri, partitioning, cache) ve **Lecture 8** (Spark MLlib: ML iş akışı, train/validation/test, `TrainValidationSplit`, ALS, FP-Growth, model kaydetme). Kod yazım düzeni de recitation notebook'larını izliyor: tek bir ayar dosyası, açılışta ortam kontrolü, tekrarlı ve medyanlı zaman ölçümü.
 
-**Proje iki aşamadan geçti.** İlk sürüm (proposal → progress → final teslim) çalışan bir pipeline üretti. Ardından yapılan inceleme ([04](04_PROJE_REVIEW.md)) bazı ölçümlerin yanıltıcı olduğunu gösterdi. Kod `review-fixes` dalında (*branch*) bu bulgulara göre düzeltildi: yeni ölçümler eklendi, rapor ve sunum artık sayıları elle değil, doğrudan çıktı dosyalarından alıyor. Bu belge **güncel** hali anlatıyor. Eski sonuçlar, nerede geçerliliğini yitirdiği belirtilerek veriliyor.
+**Proje üç aşamadan geçti.** İlk sürüm (proposal → progress → final teslim) çalışan bir pipeline üretti. Ardından yapılan inceleme ([04](04_PROJE_REVIEW.md)) bazı ölçümlerin yanıltıcı olduğunu gösterdi ve kod `review-fixes` dalında (*branch*) düzeltildi. İkinci inceleme ([05](05_DERS_UYUM_REVIEW.md)) projeyi dersin materyalleriyle karşılaştırdı; `course-alignment` dalında hiperparametre seçimi, Spark ayar deneyleri, kaydedilen modeller, Google Cloud Dataproc desteği, bir walkthrough notebook'u ve sentetik veriyle uçtan uca bir **smoke test** eklendi. Bu belge **güncel** hali anlatıyor. Eski sonuçlar, nerede geçerliliğini yitirdiği belirtilerek veriliyor.
 
 **Ekip:** Azizagha Majidov (150230910), Gaffar Dulkadir (150210306), Hüseyin Korkut (150210314)
 
@@ -133,9 +134,11 @@ flowchart TB
 - **/data ortak klasörü:** Gerçek kümelerde veri **HDFS**'te (*Hadoop Distributed File System*, birçok diske dağıtılmış dosya sistemi) durur. Tek makinede HDFS'in faydası olmadığı için ortak bir klasör kullanıldı.
 - **Event log** (olay kaydı): Spark'ın her görevin süresini, ağdan ne kadar veri taşıdığını ve bellek temizliğine ne kadar zaman harcadığını yazdığı günlük. Hız testlerinde "neden yavaşladı?" sorusunu cevaplamak için kullanılıyor.
 
-Kümeyi iki şekilde kurabiliyoruz:
-- **Yerel Standalone küme** ([scripts/cluster.sh](../scripts/cluster.sh)): root yetkisi gerektirmiyor. Ölçümler bununla alınıyor. Kurulum tek komutla yapılıyor: [scripts/00_setup.sh](../scripts/00_setup.sh) Python ortamını (**uv** ile) ve taşınabilir bir Java'yı (JDK 17) proje klasörüne kuruyor.
-- **Docker Compose** ([docker-compose.yml](../docker-compose.yml) + [Dockerfile](../Dockerfile)). **Docker** programları yalıtılmış **container**'larda çalıştırıyor. Hazır Spark imajında pandas olmadığı için kendi imajımızı (Spark + pandas) üretiyoruz.
+Aynı scriptler dört ortamda çalışıyor; hangisinde çalışacakları [scripts/settings.py](../scripts/settings.py)'deki `RUN_MODE` ayarıyla seçiliyor:
+- **Yerel Standalone küme** ([scripts/cluster.sh](../scripts/cluster.sh), `RUN_MODE=standalone`): root yetkisi gerektirmiyor. Tek makinedeki ölçümler bununla alınıyor. Kurulum tek komutla yapılıyor: [scripts/00_setup.sh](../scripts/00_setup.sh) Python ortamını (**uv** ile) ve taşınabilir bir Java'yı (JDK 17) proje klasörüne kuruyor.
+- **`local[*]`** (`RUN_MODE=local`): küme yok, Spark tüm çekirdekleri tek süreçte kullanıyor. Smoke test ve walkthrough notebook'u bunu kullanıyor.
+- **Docker** ([Dockerfile](../Dockerfile), [docker-compose.yml](../docker-compose.yml)). **Docker** programları yalıtılmış **container**'larda çalıştırıyor. Hazır Spark imajında pandas ve pyarrow olmadığı için kendi imajımızı üretiyoruz; imaj derlenirken paketlerin import edilebildiği kontrol ediliyor (Recitation 3'teki gibi). Portlar yalnızca `127.0.0.1`'e açılıyor, yani ağdaki başka bir bilgisayar kümeye iş gönderemiyor.
+- **Google Cloud Dataproc** ([scripts/dataproc/](../scripts/dataproc/), `RUN_MODE=dataproc`): Recitation 1'deki gibi gerçek bir bulut kümesi. 1 master + 4 worker VM, veri **Cloud Storage**'da (`gs://`). Scriptler `spark-submit` ile **YARN** üzerinde değişmeden çalışıyor. Hız testi burada **ayrı makinelerle** tekrarlanıyor; böylece tek makinedeki yavaşlamanın ne kadarının makinenin kendisinden (ortak disk, bellek, ağ) kaynaklandığı ayrılabiliyor. Küme 2 saat boşta kalınca kendini siliyor.
 
 ---
 
@@ -151,10 +154,13 @@ flowchart LR
     PQ --> F["02 FP-Growth<br/>kurallar + holdout + reyon düzeyi"]
     PQ --> A["03 Explicit ALS<br/>RMSE vs baseline, çeşitlilik"]
     PQ --> R["07 Next-basket ranking<br/>implicit ALS vs popülerlik"]
-    PQ --> B["04 Benchmark<br/>1/2/4 worker × 3 tekrar<br/>+ 04b event log analizi"]
-    RAW --> S["08 Tek makine<br/>Pandas baseline"]
+    PQ --> B["04 Benchmark<br/>1/2/4 worker × 3 tekrar<br/>yerel + Dataproc<br/>+ 04b event log analizi"]
+    PQ --> T["10 Spark ayarları<br/>partition · AQE · join · Arrow · cache"]
+    RAW --> S["08 Tek makine<br/>pandas vs Spark local"]
+    F & A & R --> MOD[("data/models/<br/>kaydedilen modeller")]
 
-    E & F & A & R & B & S --> OUT[("outputs/<br/>CSV + JSON")]
+    E & F & A & R & B & T & S --> OUT[("outputs/<br/>CSV + JSON + plans/")]
+    OUT --> NB["notebooks/walkthrough.ipynb"]
     OUT --> PL["05 Grafikler"]
     PL --> EX["09 Rapor verisi<br/>LaTeX makroları + tablolar"]
     EX --> REP["Rapor (LaTeX)<br/>Beamer · 06 PowerPoint"]
@@ -162,16 +168,19 @@ flowchart LR
 
 | Adım | Script | Kısaca |
 |---|---|---|
+| – | `settings.py`, `common.py`, `plot_style.py` | Bütün ayarlar; Spark oturumu, açılış banner'ı ve Java kontrolü; tüm grafiklerin ortak renk ve stili |
 | 0 | `00_setup.sh`, `00_download_data.sh` | Ortam kurulumu, veriyi indirme ve doğrulama |
-| 1 | `01_etl_parquet.py` | **ETL** (*Extract–Transform–Load*: çek, dönüştür, yaz). Temizlik, birleştirme ve Parquet'e çevirme. Partition dengesini **yazmadan önce** ölçer, CSV ile Parquet'i **aynı tablolar üzerinde** karşılaştırır |
-| 2 | `02_fpgrowth.py` | Birlikte alınan ürünler. Kuralları geçmiş siparişlerden çıkarıp son siparişlerde sınar, reyon (*aisle*) düzeyinde de kural arar |
-| 3 | `03_als.py` | Puan tahmini yapan ALS. Hatası (RMSE) basit bir "ortalamayı tahmin et" modeliyle kıyaslanır, önerilerin çeşitliliği ölçülür |
-| 4 | `04_run_benchmarks.sh` (+`04_benchmark_job.py`, `04b_parse_eventlogs.py`) | 1/2/4 worker'la 3'er tekrar, karışık sırayla hız testi; event log'lardan shuffle ve bellek metrikleri |
+| 1 | `01_etl_parquet.py` | **ETL** (*Extract–Transform–Load*: çek, dönüştür, yaz). CSV'leri **elle tanımlanmış şemayla** okur, bozuk satırları sayar, birleştirir ve Parquet'e `eval_set` / `source` klasörlerine bölerek yazar. Partition dengesini **yazmadan önce** ölçer, CSV ile Parquet'i **aynı tablolar üzerinde** karşılaştırır |
+| 2 | `02_fpgrowth.py` | Birlikte alınan ürünler. Kuralları geçmiş siparişlerden çıkarıp son siparişlerde (Spark içinde, broadcast ile) sınar, reyon (*aisle*) düzeyinde de kural arar, modeli kaydeder |
+| 3 | `03_als.py` | Puan tahmini yapan ALS. `rank` ve `regParam`'ı validation verisiyle seçer, hatasını (RMSE) "ortalamayı tahmin et" modeli ve varsayılan ayarla kıyaslar, önerilerin çeşitliliğini ölçer, modeli kaydeder |
+| 4 | `04_run_benchmarks.sh` (+`04_benchmark_job.py`, `04b_parse_eventlogs.py`), `dataproc/run_benchmarks.sh` | 1/2/4 worker'la 3'er tekrar, karışık sırayla hız testi, hem tek makinede hem Dataproc'ta; event log'lardan shuffle ve bellek metrikleri |
 | 5 | `05_plot_results.py` | Grafikler |
 | 6 | `06_build_pptx.py` | PowerPoint sunumu (sayıları üretilen dosyadan okur) |
-| 7 | `07_als_implicit_ranking.py` | Asıl öneri testi: geçmişe bakıp **son sepeti** tahmin etmek, sıralama metrikleriyle |
-| 8 | `08_single_node_baseline.py` | Aynı işin Spark'sız, tek makinede Pandas ile yapılması |
+| 7 | `07_als_implicit_ranking.py` | Asıl öneri testi: geçmişe bakıp **son sepeti** tahmin etmek, sıralama metrikleriyle; implicit ALS ayarları zamanda bir önceki siparişle seçilir |
+| 8 | `08_single_node_baseline.py` | Aynı dört işlemin aynı makinede pandas ve Spark `local[*]` ile yapılıp aynı yöntemle ölçülmesi |
 | 9 | `09_export_report_data.py` | Bütün sayıları rapor ve sunum için LaTeX makrolarına ve tablolara dönüştürür |
+| 10 | `10_spark_tuning_experiments.py` | Spark'ın kendi ayarlarının etkisi: shuffle partition sayısı × AQE, sort-merge vs broadcast join, Arrow, cache |
+| dev | `dev/make_synthetic_data.py`, `dev/smoke_test.sh` | Gerçek veriyle aynı biçimde küçük sentetik veri; bütün Spark adımlarını Docker'da dakikalar içinde uçtan uca çalıştırır |
 
 Her adımın ayrıntısı [03 numaralı dosyada](03_KOD_REHBERI_VE_SONUCLAR.md).
 
@@ -179,7 +188,7 @@ Her adımın ayrıntısı [03 numaralı dosyada](03_KOD_REHBERI_VE_SONUCLAR.md).
 
 ## 6. Sonuçlar
 
-> ⚠️ **Durum:** Düzeltilmiş kod henüz tam veriyle yeniden çalıştırılmadı (ham veri bu repoda yok). Aşağıdaki sayılar **ilk çalıştırmadan**. Her birinin yanında, yeni sürümde neyin değiştiği yazıyor. Yeniden çalıştırınca güncel değerler `report/generated/metrics.json` dosyasına yazılacak ve rapora otomatik olarak geçecek.
+> ⚠️ **Durum:** Düzeltilmiş kod henüz tam veriyle yeniden çalıştırılmadı (ham veri bu repoda yok); yalnızca sentetik veriyle smoke test geçti. Aşağıdaki sayılar **ilk çalıştırmadan**. Her birinin yanında, yeni sürümde neyin değiştiği yazıyor. Yeniden çalıştırınca güncel değerler `report/generated/metrics.json` dosyasına yazılacak ve rapora otomatik olarak geçecek.
 
 ### 6.1 CSV vs Parquet
 | | İlk çalıştırma | Ne değişti? |
@@ -264,6 +273,10 @@ timeline
                       : Baseline + ranking değerlendirme
                       : Tekrarlı benchmark + event log
                       : Sayılar çıktılardan otomatik
+    course-alignment dalı : Ders materyalleriyle uyum (05)
+                          : Hiperparametre seçimi + model kaydı
+                          : Spark ayar deneyleri + explain planları
+                          : Dataproc + smoke test + notebook
 ```
 
 | Proposal'daki hedef | Durum |
@@ -275,7 +288,8 @@ timeline
 | Single-node vs distributed | ✅ Pandas baseline eklendi |
 | 1 vs 2 vs 4 worker speedup grafiği | ✅ (3 tekrar, hata çubuklu) |
 | Hadoop HDFS | 🔄 Gerekçeli olarak ortak klasörle değiştirildi |
-| Docker ile çoklu düğüm | ✅ Özel imajla düzeltildi; ölçümler yerel Standalone kümeyle alınıyor |
+| Docker ile çoklu düğüm | ✅ Özel imajla düzeltildi (pyarrow + import kontrolü); smoke test Docker'da |
+| Çok makineli küme | 🔄 Dataproc scriptleri hazır, henüz çalıştırılmadı |
 
 ---
 
@@ -283,13 +297,14 @@ timeline
 
 ```mermaid
 flowchart LR
-    ROOT["repo kökü"] --> SC["scripts/<br/>00–09 adımlar, common.py, bench_stats.py"]
-    ROOT --> OUT["outputs/<br/>CSV/JSON sonuçlar, figures/, eventlogs/"]
+    ROOT["repo kökü"] --> SC["scripts/<br/>00–10 adımlar, settings.py, common.py<br/>dataproc/, dev/"]
+    ROOT --> NBK["notebooks/<br/>walkthrough.ipynb"]
+    ROOT --> OUT["outputs/<br/>CSV/JSON sonuçlar, figures/, plans/, eventlogs/"]
     ROOT --> REP["report/<br/>.tex + generated/ + figures/"]
     ROOT --> PRE["presentation/<br/>Beamer .tex, .pptx, generated/"]
     ROOT --> DOC["docs/<br/>📍 bu belgeler"]
     ROOT --> CFG["Dockerfile, docker-compose.yml<br/>pyproject.toml, uv.lock"]
-    ROOT -. "git'te yok" .-> DAT["data/<br/>raw · parquet · parquet_raw"]
+    ROOT -. "git'te yok" .-> DAT["data/<br/>raw · parquet · parquet_raw · models"]
 ```
 
 `data/` çok büyük olduğu için repoda yok. [scripts/00_download_data.sh](../scripts/00_download_data.sh) veriyi indirip doğru yerlere koyuyor ve dosyaları kontrol ediyor.

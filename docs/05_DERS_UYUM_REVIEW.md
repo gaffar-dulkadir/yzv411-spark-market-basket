@@ -413,11 +413,39 @@ flowchart TD
 
 ## 6. Uygulama durumu
 
-> Bu bölüm uygulama ilerledikçe güncellenecek.
+Bütün bulgular `course-alignment` dalında uygulandı. "Doğrulama" sütunu, değişikliğin nasıl sınandığını söylüyor: **smoke** = Docker'da sentetik veriyle uçtan uca çalıştı (`scripts/dev/smoke_test.sh`), **statik** = sözdizimi/derleme kontrolü, **—** = çalıştırılamadı.
 
-| Bulgu | Durum | Commit |
-|---|---|---|
-| D1–D22 | ⏳ | — |
+| Bulgu | Durum | Commit | Doğrulama |
+|---|---|---|---|
+| D1 Hiperparametre ayarı | ✅ 03: TVS (`rank × regParam`, train örneklemi); 07: zamansal validation ile `rank × alpha × reg` | `3e54ead`, `f8bbcb4` | smoke |
+| D2 Checkpoint dizini | ✅ `get_spark()` her oturumda `setCheckpointDir` (yerel: `.spark-work/checkpoints`, Dataproc: `gs://.../checkpoints`) | `68b9cc6` | smoke |
+| D3 Model kaydı | ✅ `data/models/{fpgrowth_main, als_explicit, als_implicit}`; notebook `load()` ile açıyor | `a209d69`, `3e54ead`, `f8bbcb4` | smoke + notebook |
+| D4 Holdout Spark içinde | ✅ Kurallar broadcast, `array_except` ile eşleşme, `groupBy` ile toplama | `a209d69` | smoke (planda `BroadcastNestedLoopJoin`) |
+| D5 Plan kanıtı + broadcast | ✅ `save_plan()` / `plan_facts()`, 7 plan `outputs/plans/`; ürün/reyon join'leri ve baseline join'i broadcast | `a65e2f2`…`f8bbcb4`, `f562444` | smoke |
+| D6 Şema + bozuk kayıt | ✅ DDL şemalar, `mode=PERMISSIVE`, tek geçişte `data_quality` sayımı, inferSchema süresi ölçülüyor | `a65e2f2` | smoke (sentetik bozuk Amazon satırı sayıldı) |
+| D7 `partitionBy` | ✅ `eval_set` ve `source`; 01 ve 07 planlarında `PartitionFilters` | `a65e2f2` | smoke |
+| D8 Rastgele bölme | ✅ Bölme türü çıktıda ve raporda açıkça etiketli; zamansal değerlendirme 07'de (iki kaynağın ortak zaman ekseni yok) | `3e54ead` | smoke |
+| D9 Spark ayar deneyi | ✅ `10_spark_tuning_experiments.py` (partition × AQE, join, Arrow, cache) | `5a629dc` | smoke |
+| D10 pandas vs Spark | ✅ Aynı 4 işlem, aynı ölçüm; pandas pyarrow motoru | `5a629dc` | smoke |
+| D11 Arrow + pyarrow | ✅ Arrow açık; `pyproject.toml`, `uv.lock`, Dockerfile'da pyarrow | `5a629dc`, `bfdfbbe`, `44a522a` | Docker derlemesinde import kontrolü |
+| D12 `settings.py` | ✅ Bütün parametreler tek dosyada, env ile değiştirilebilir | `68b9cc6` | smoke (küçük ızgaralar env ile verildi) |
+| D13 Preflight + banner | ✅ `preflight_java()` (JAVA_HOME dahil), açılış banner'ı | `68b9cc6`, `f562444` | smoke |
+| D14 Dataproc modu | ✅ `scripts/dataproc/` (oluştur, yükle, gönder, benchmark, sil), `RUN_MODE=dataproc`, ortam bazında benchmark özetleri | `964f68b` | **statik** (`bash -n`, `py_compile`); bulutta **çalıştırılmadı** |
+| D15 Review kodlu yorumlar | ✅ Scriptlerde kalmadı | `44a522a` ve önceki commit'ler | grep |
+| D16 Ortak grafik stili | ✅ `plot_style.py` (C0/C1 ile başlayan, renk körlüğü kontrolünden geçmiş 4 renk) | `9b6f836` | smoke çıktısından 10 figür üretildi ve gözle kontrol edildi |
+| D17 Docker sağlamlığı | ✅ Portlar `127.0.0.1`'de, worker sayısı/çekirdek/bellek parametreli, derleme sırasında import testi | `bfdfbbe` | `docker build` geçti |
+| D18 Walkthrough notebook | ✅ `notebooks/walkthrough.ipynb` | `44a522a` | Hücreler Docker'da smoke verisiyle çalıştırıldı |
+| D19 Hızlı deneme + smoke test | ✅ `SAMPLE_FRACTION`, `dev/make_synthetic_data.py`, `dev/smoke_test.sh` | `a65e2f2`, `bfdfbbe`, `f562444` | smoke (01→08 tüm adımlar geçti) |
+| D20 Küçük API'ler | ✅ `isEmpty()`, sayımların yeniden kullanımı, `zipWithIndex` gerekçesi | `a65e2f2`, `3e54ead` | smoke |
+| D21 Belgelerin çerçevesi | ✅ 01–03 Big Data dersine göre yeniden çerçevelendi ve yeni adımlarla güncellendi; README | bu belgeyle aynı commit | — |
+| D22 Rapor ve sunum | ✅ Rapor: ingestion, tuning, Spark tuning, plan tablosu, Dataproc, pandas vs Spark bölümleri; Beamer +2 slayt; pptx +2 slayt; 09 yeni makro ve tablolar | `8a72820` | 09 ve 06 smoke verisiyle çalıştı; **LaTeX derlenmedi** (bu makinede TeX yok) |
+
+**Smoke testte bulunup düzeltilen hatalar** (`f562444`): explain planında operatörlerin iki kez sayılması ve `BroadcastNestedLoopJoin`'in sayılmaması; şema çıkarımı süresine JVM ısınmasının karışması; 04b'nin benchmark dışı uygulamaları da tabloya alması; local modda çekirdek sayısının yanlış yazılması; henüz üretilmemiş LaTeX makrolarının derlemeyi durdurabilmesi (`8a72820`).
+
+**Hâlâ yapılması gerekenler:**
+1. Tam veriyle yeniden çalıştırma (01 → 10, 04, 08), ardından 05 → 09 → 06 ve LaTeX derlemesi.
+2. Dataproc'ta `create_cluster.sh` → `upload_data.sh` → `run_benchmarks.sh` → `delete_cluster.sh`.
+3. Gerçek sayılar geldikten sonra rapordaki yorum cümlelerinin (ör. "AQE farkın çoğunu kapatıyor") sonuçlarla uyumunun kontrolü.
 
 ---
 

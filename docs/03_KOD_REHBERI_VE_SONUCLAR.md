@@ -27,10 +27,14 @@ Proje Python bağımlılıklarını **uv** ile yönetiyor ([pyproject.toml](../p
 | [scripts/cluster.sh](../scripts/cluster.sh) | `start N C M`: 1 Master ve her biri C core, M RAM'li N Worker başlatır, hepsi kayıt olana kadar `http://127.0.0.1:8080/json/` adresini yoklar. `stop` / `status` |
 | [scripts/run_spark.sh](../scripts/run_spark.sh) | `JAVA_HOME`, `SPARK_MASTER`, `PYSPARK_PYTHON` gibi ortam değişkenlerini ayarlar ve scripti `.venv` Python'u ile çalıştırır |
 | [scripts/04_run_benchmarks.sh](../scripts/04_run_benchmarks.sh) | 1/2/4 worker benchmark'larını tekrarlı ve karışık sırayla çalıştırır, sonunda event log'ları analiz eder |
-| [scripts/common.py](../scripts/common.py) | Bütün Spark scriptlerinin ortak yardımcıları: yollar, `get_spark()`, tekrarlı zamanlama (`timed_repeats`), boyut ölçümü |
-| [scripts/bench_stats.py](../scripts/bench_stats.py) | Benchmark istatistikleri: ortalama/std, speedup, efficiency, Karp–Flatt |
+| [scripts/settings.py](../scripts/settings.py) | **Bütün ayarlar tek yerde**: çalışma modu, bellek, yollar, seed, örneklem oranı, FP-Growth eşikleri, ALS ızgaraları, benchmark tekrarları. Recitation notebook'larındaki "SETTINGS" hücresinin karşılığı |
+| [scripts/common.py](../scripts/common.py) | Bütün Spark scriptlerinin ortak yardımcıları: Java kontrolü (`preflight_java`), `get_spark()` + açılış banner'ı, checkpoint klasörü, yerel ve `gs://` yollar için dosya yardımcıları, `save_plan()` / `plan_facts()` (explain çıktısı), tekrarlı zamanlama (`timed_repeats`), `finish()` |
+| [scripts/plot_style.py](../scripts/plot_style.py) | Tüm grafiklerin ortak renk paleti (recitation'lardaki C0/C1 mavi-turuncu ile başlıyor) ve stil ayarları |
+| [scripts/bench_stats.py](../scripts/bench_stats.py) | Benchmark istatistikleri: ortam bazında ortalama/std, speedup, efficiency, Karp–Flatt |
+| [scripts/dataproc/](../scripts/dataproc/) | `config.sh` (proje, bucket, bölge, makine tipi), `create_cluster.sh`, `upload_data.sh`, `submit.sh`, `run_benchmarks.sh`, `delete_cluster.sh`, `job_entry.py` |
+| [scripts/dev/](../scripts/dev/) | `make_synthetic_data.py` (gerçek veriyle aynı dosya ve sütunlar, küçük boyut) ve `smoke_test.sh` (tüm Spark adımlarını Docker'da küçük ızgaralarla çalıştırır) |
 
-> **Environment variable** (ortam değişkeni): Programa dışarıdan verilen ayar. Kod `DATA_DIR`, `OUTPUT_DIR`, `SPARK_MASTER`, `NUM_PARTITIONS`, `REPEATS`, `SPARK_EVENT_LOG_DIR` gibi değişkenleri okuyor. Böylece aynı kod hem yerel kümede hem Docker'da değiştirilmeden çalışabiliyor.
+> **Environment variable** (ortam değişkeni): Programa dışarıdan verilen ayar. `settings.py`'deki her ayar aynı adlı bir değişkenle değiştirilebiliyor (`RUN_MODE`, `DATA_DIR`, `OUTPUT_DIR`, `SAMPLE_FRACTION`, `ALS_RANK_GRID`, `SPARK_EVENT_LOG_DIR`, ...). Böylece aynı kod yerel kümede, Docker'da ve Dataproc'ta değiştirilmeden çalışabiliyor.
 
 ### 1.2 Tam çalıştırma sırası
 
@@ -38,10 +42,13 @@ Proje Python bağımlılıklarını **uv** ile yönetiyor ([pyproject.toml](../p
 flowchart TD
     A["00_setup.sh<br/>.venv + JDK"] --> B["00_download_data.sh<br/>data/raw/"]
     B --> C["cluster.sh start 2 2 2g"]
-    C --> D["01 ETL"] --> E["02 FP-Growth"] --> F["03 ALS"] --> G["07 Ranking"]
-    G --> H["cluster.sh stop"]
+    B --> SM["dev/smoke_test.sh<br/>(isteğe bağlı, önce sentetik veriyle)"]
+    C --> D["01 ETL"] --> E["02 FP-Growth"] --> F["03 ALS"] --> G["07 Ranking"] --> T["10 Spark ayarları"]
+    T --> H["cluster.sh stop"]
     H --> I["04_run_benchmarks.sh<br/>(kendi kümelerini kurar)"]
-    H --> J["08 Tek makine baseline<br/>(Spark gerekmez)"]
+    H --> J["08 pandas vs Spark local"]
+    H -.-> DP["dataproc/run_benchmarks.sh<br/>(isteğe bağlı, bulutta)"]
+    DP -.-> K
     I & J --> K["05 Grafikler"]
     K --> L["09 Rapor verisi<br/>generated/*.tex + figures"]
     L --> M["06 PowerPoint"]
@@ -57,10 +64,11 @@ AMAZON_CSV_URL=<link> ./scripts/00_download_data.sh
 ./scripts/run_spark.sh scripts/02_fpgrowth.py
 ./scripts/run_spark.sh scripts/03_als.py
 ./scripts/run_spark.sh scripts/07_als_implicit_ranking.py
+./scripts/run_spark.sh scripts/10_spark_tuning_experiments.py
 ./scripts/cluster.sh stop
 
 ./scripts/04_run_benchmarks.sh             # REPEATS=3 varsayılan
-.venv/bin/python scripts/08_single_node_baseline.py
+./scripts/run_spark.sh scripts/08_single_node_baseline.py
 .venv/bin/python scripts/05_plot_results.py
 .venv/bin/python scripts/09_export_report_data.py
 .venv/bin/python scripts/06_build_pptx.py
@@ -69,7 +77,11 @@ cd report && pdflatex yzv411_final_report.tex && pdflatex yzv411_final_report.te
 
 Spark Master Web UI: `http://127.0.0.1:8080`.
 
-**Docker ile:** [Dockerfile](../Dockerfile), resmi `apache/spark:3.5.5-python3` imajına pandas ve numpy ekliyor. Eklenmezse `toPandas()` çağrıları container içinde hata verir. `docker compose build && docker compose up -d --scale spark-worker=2` ile küme kalkıyor. Scriptler README'deki `docker exec ... spark-submit --driver-memory 3g` döngüsüyle çalıştırılıyor.
+Hızlı bir deneme için: `SAMPLE_FRACTION=0.05` kullanıcıların %5'iyle (deterministik, her seferinde aynı kullanıcılar) bütün pipeline'ı çalıştırır. Hiç veri yoksa `./scripts/dev/smoke_test.sh` sentetik veri üretip bütün Spark adımlarını Docker'da çalıştırır (yaklaşık 25 dakika, sonuçlar `.spark-work/smoke/` altında).
+
+**Docker ile:** [Dockerfile](../Dockerfile), resmi `apache/spark:3.5.5-python3` imajına pandas, numpy ve pyarrow ekliyor ve derleme sırasında hepsinin import edilebildiğini kontrol ediyor. `docker compose build && docker compose up -d --scale spark-worker=2` ile küme kalkıyor (portlar yalnızca `127.0.0.1`'de). Scriptler README'deki `docker exec ... spark-submit --driver-memory 3g` döngüsüyle çalıştırılıyor.
+
+**Dataproc ile:** `scripts/dataproc/create_cluster.sh` → `upload_data.sh` → `submit.sh 01_etl_parquet.py` (ve diğer adımlar) → `run_benchmarks.sh` → **`delete_cluster.sh`**. `submit.sh` `scripts/*.py`'yi bir zip olarak gönderiyor; `job_entry.py` `RUN_MODE=dataproc` ve `gs://` yollarını ayarlayıp adımı çalıştırıyor.
 
 ### 1.3 Benchmark döngüsü
 
@@ -110,7 +122,7 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    subgraph READ["Oku (string olarak, sonra açık cast)"]
+    subgraph READ["Oku: elle tanımlı DDL şema, mode=PERMISSIVE"]
         o["orders.csv"]
         pr["order_products__prior.csv"]
         tr["order_products__train.csv"]
@@ -120,13 +132,14 @@ flowchart TD
     pr & tr -->|"unionByName"| op["order_products"]
     op -->|"JOIN orders on order_id<br/>(user_id ve eval_set eklenir)"| bk["instacart_order_products<br/>eval_set KORUNUR"]
     o --> bk
+    bk -->|"write.partitionBy(eval_set)"| PQB[("instacart_order_products/<br/>eval_set=prior · eval_set=train")]
     bk -->|"groupBy(user, product)<br/>c = count"| ii["instacart_interactions<br/>skor = min(5, 1+ln(2c))<br/>+ r = c−1 kontrolü"]
     az -->|"exact_index(): zipWithIndex<br/>user ve item için ayrı ayrı<br/>+ eski xxhash çakışma sayımı"| ax["amazon (sayı ID)"]
     ax -->|"groupBy(user, item)<br/>avg(rating)"| ai["amazon_interactions<br/>tekrarlı çiftler birleşir"]
     ii & ai -->|"unionByName<br/>repartition(16, user_id)<br/>persist"| un["unified"]
     un --> SK1["① Hash partition sayımı<br/>YAZMADAN ÖNCE<br/>→ partition_distribution.csv"]
     un --> KS["② Key skew<br/>top-%1 kullanıcı payı"]
-    un --> W[("unified_interactions<br/>Parquet")]
+    un --> W[("unified_interactions<br/>partitionBy(source)")]
     W --> SK2["③ Read split sayımı<br/>(sadece bilgi için)<br/>→ read_split_distribution.csv"]
     pr & o & az --> RAW[("data/parquet_raw/<br/>1:1 Parquet kopyaları")]
     RAW --> BM["④ CSV vs Parquet<br/>aynı tablo, aynı sorgu<br/>warm-up + 5 tekrar"]
@@ -135,7 +148,10 @@ flowchart TD
 
 Önemli parçalar:
 
-- **`inferSchema=False` + açık `cast`**: Spark'a "tipleri kendin tahmin et" demek yerine her şey metin olarak okunuyor ve tipler kod içinde belirleniyor. `inferSchema=True` olsaydı Spark tipleri anlamak için dosyayı fazladan bir kez okurdu. Sayıya çevrilemeyen değerler `null` olur ve atılır.
+- **Elle tanımlanmış şema (DDL)**: `SCHEMAS = {"orders": "order_id INT, user_id INT, eval_set STRING, ..."}`. Spark'a "tipleri kendin tahmin et" (`inferSchema=True`) demek dosyayı fazladan bir kez okutur ve yanlış tahmin edebilir (Lecture 7, s.16-17). Script bu farkı `orders.csv` üzerinde ölçüyor (`schema_inference_sec` vs `declared_schema_sec`).
+- **Bozuk satırlar** (s.23): `mode=PERMISSIVE` ile şemaya uymayan alanlar `null` oluyor. `clean()` her tablo için okunan satırı ve anahtarı `null` olan satırı **tek geçişte** sayıp `etl_summary.json`'daki `data_quality` alanına yazıyor, sonra bu satırları atıyor. Yani veri kaybı sessiz değil, raporlanıyor.
+- **Örneklem**: `SAMPLE_FRACTION < 1` ise `pmod(xxhash64(user_id, SEED), 10000)` ile kullanıcıların sabit bir alt kümesi seçiliyor; bir kullanıcının ya bütün siparişleri ya hiçbiri alınıyor.
+- **`partitionBy`** (s.80): Sipariş satırları `eval_set`, birleşik tablo `source` klasörlerine bölünerek yazılıyor. 02 ve 07'deki `eval_set` filtreleri planda `PartitionFilters` olarak görünüyor; `outputs/plans/01_eval_set_partition_filter.txt` bunun kanıtı.
 - **`eval_set` korunuyor:** Eski kod bu sütunu atıyordu, yani "geçmiş siparişler" ile "son sipariş" ayrımı kayboluyordu. Artık FP-Growth'un holdout doğrulaması ve 07'nin next-basket testi bu sütuna dayanıyor.
 - **Amazon sütunları isimle:** Eski kod `_c0, _c1...` gibi **konuma göre** okuyordu. CSV'nin sütun sırası değişirse puan ile zaman damgası sessizce yer değiştirebilirdi. Artık `user_id`, `parent_asin`, `rating` isimleri aranıyor, bulunamazsa açık bir hata veriliyor.
 - **`exact_index()`**: Farklı ID'leri `distinct()` ile bulup `zipWithIndex()` ile 0, 1, 2, ... diye numaralandırıyor ve 10,000,000 ekliyor (Instacart ID'leri ~206 bin'i geçmiyor, yani çakışma yok). Hash'in aksine **bire bir** eşleme, yani iki farklı kullanıcı asla aynı numarayı almaz. Karşılaştırma için eski `xxhash64 % 50M` yönteminin kaç çakışma üreteceği de sayılıp raporlanıyor.
@@ -155,7 +171,8 @@ baskets = (order_products
 - **`collect_set`**: Bir gruptaki değerleri tekrarları atarak topluyor. FP-Growth aynı sepette aynı ürünün iki kez geçmesini kabul etmiyor.
 - **Ürün ID'si üzerinden çalışmak**: Shuffle sırasında uzun metinler yerine küçük sayılar taşınıyor. İsimler en sonda `id_to_name` sözlüğüyle ekleniyor.
 - **Deney döngüsü:** 4 `(minSupport, minConfidence)` ikilisi deneniyor. Ana ayar `(0.005, 0.20)`. Ana ayarın **bütün** kuralları `association_rules.csv`'ye yazılıyor (eskiden ilk 30'u yazılıyordu).
-- **Holdout:** Kurallar sadece `eval_set = prior` sepetlerinden çıkarılıyor. Ardından `train` sepetleri (~131 bin, Pandas'a rahatça sığıyor) Python kümeleri (*set*) olarak çekiliyor ve her kural için `holdout_support`, `holdout_confidence` ve `holdout_lift` hesaplanıyor.
+- **Holdout:** Kurallar sadece `eval_set = prior` sepetlerinden çıkarılıyor. Değerlendirme **Spark içinde** yapılıyor: birkaç yüz kural `F.broadcast` ile her işçiye kopyalanıyor, `train` sepetleriyle eşleştiriliyor (`size(array_except(kural, sepet)) == 0` → kural sepette var) ve `groupBy` ile her kural için `holdout_support`, `holdout_confidence`, `holdout_lift` toplanıyor. Böylece veri driver'a çekilmiyor; plan `outputs/plans/02_holdout_broadcast_join.txt`'de.
+- **Model kaydı:** Ana model `data/models/fpgrowth_main` altına yazılıyor (`FPGrowthModel.load` ile tekrar açılabiliyor).
 - **Ölçülmüş iddialar:** `rule_stats` alanı, sonucu muz olan kuralların payını ve organik/organik olmayan öncüllerde sonucun organik olma oranını tutuyor.
 - **Aisle düzeyi:** Sepetteki ürünler reyon numaralarına çevrilip (`collect_set("aisle_id")`) daha yüksek eşiklerle (`0.05 / 0.30`) FP-Growth yeniden çalıştırılıyor.
 
@@ -164,7 +181,11 @@ baskets = (order_products
 ```mermaid
 flowchart LR
     A[("unified_interactions")] --> S["randomSplit([0.8, 0.2], seed=42)"]
-    S --> TR["train"] --> FIT["ALS.fit()<br/>rank 10, iter 10, reg 0.1"]
+    S --> TR["train"]
+    TR --> TUNE["Örneklem (TUNE_SAMPLE_FRACTION)<br/>TrainValidationSplit<br/>rank × regParam ızgarası<br/>→ als_tuning.csv"]
+    TUNE --> FIT["ALS.fit() tüm train ile<br/>seçilen ayar → models/als_explicit"]
+    TR --> DEF["ALS.fit() varsayılan<br/>rank 10, reg 0.1"]
+    DEF --> TF
     S --> TE["test"] --> TF["model.transform(test)<br/>cold start → drop"]
     FIT --> TF
     TR --> BL["Baseline: kaynak başına<br/>train ortalaması"]
@@ -177,6 +198,7 @@ flowchart LR
     SHOW --> C["sample_recommendations.csv"]
 ```
 
+- **`TrainValidationSplit`** + **`ParamGridBuilder`** (Lecture 8, s.91-94): Izgaradaki her ayar train örnekleminin %80'iyle eğitilip %20'sinde RMSE ile ölçülüyor; en iyisi tüm train ile yeniden eğitiliyor. Seçilen ayar varsayılanla aynıysa ikinci kez eğitilmiyor. Test setinde baseline, varsayılan ve seçilen model **aynı satırlarda** karşılaştırılıyor (`als_results.csv`).
 - **`RegressionEvaluator`**: MLlib'in hazır hata ölçer sınıfı. Aynı tahminler `source`'a göre filtrelenip iki kaynağın RMSE'si ayrı hesaplanıyor.
 - **Baseline aynı satırlarda:** Ortalama-tahmin modeli, ALS'nin değerlendirdiği satırların (cold start sonrası kalanlar) **aynısı** üzerinde ölçülüyor. Böylece karşılaştırma adil.
 - **Hedef std'si:** `per_source.<kaynak>.target_std`. Ortalama-tahmin baseline'ının RMSE'si yaklaşık bu değere eşit, o yüzden ALS'nin bu değerin ne kadar altına indiği "ne kadar öğrendi?" sorusunun cevabı.
@@ -191,15 +213,16 @@ flowchart LR
     OP --> TRN["train satırları<br/>→ kullanıcı başına gerçek son sepet"]
     PRI --> M1["global_popularity"]
     PRI --> M2["personal_popularity"]
+    PRI --> VAL["Son prior sipariş = validation<br/>rank × alpha × reg ızgarası<br/>NDCG@10 ile seçim → ranking_tuning.csv"]
     PRI --> M3["explicit_als_r10<br/>(skor = 1+ln(2c))"]
-    PRI --> M4["implicit_als_r32<br/>(ALS_RANKS ile çoklu rank)<br/>alpha=40, reg=0.1"]
+    VAL --> M4["implicit_als_r{seçilen}<br/>tüm prior ile yeniden eğitim<br/>→ models/als_implicit"]
     M1 & M2 & M3 & M4 --> TOP["Her model: 20,000 değerlendirme<br/>kullanıcısına Top-10 liste"]
     TRN --> RE["RankingEvaluator<br/>precisionAtK · recallAtK<br/>ndcgAtK · meanAveragePrecisionAtK"]
     TOP --> RE
     RE --> OUT["ranking_metrics.csv / .json"]
 ```
 
-- **`implicitPrefs=True`, `alpha=40`, varsayılan `rank=32`**: `ALS_RANKS=10,32,64` gibi bir ortam değişkeniyle birden çok rank aynı çalıştırmada karşılaştırılabilir. Implicit ALS'de alım sayısı c, güven ağırlığına (1 + alpha·c) dönüşüyor. alpha=40, Hu ve ark. (2008) makalesindeki tipik değer.
+- **`implicitPrefs=True`** ve ızgara (`IMPLICIT_RANK_GRID`, `IMPLICIT_ALPHA_GRID`, `IMPLICIT_REG_GRID`): Implicit ALS'de alım sayısı c, güven ağırlığına (1 + alpha·c) dönüşüyor. Ayar test siparişine bakılmadan seçiliyor: her kullanıcının son `prior` siparişi validation sepeti, ondan öncekiler eğitim verisi ([02, bölüm 7.7](02_KAVRAMLAR_VE_YONTEMLER.md#77-öneri-kalitesini-ölçmek-sıralama-metrikleri)). Test siparişi yalnızca son karşılaştırmada, bir kez kullanılıyor.
 - **`recommendForUserSubset(users, 10)`**: ALS'nin seçilen kullanıcılar için en yüksek skorlu 10 ürünü doğrudan döndüren hazır metodu.
 - **Neden 20,000 kullanıcı?** 131 bin kullanıcının hepsi için 49,688 ürünü puanlamak pahalı. Rastgele (seed'li) bir örneklem, metrikleri küçük bir hata payıyla tahmin etmeye yetiyor.
 - Zaten alınmış ürünler bu testte **çıkarılmıyor** ([02, bölüm 7.7](02_KAVRAMLAR_VE_YONTEMLER.md#77-öneri-kalitesini-ölçmek-sıralama-metrikleri)).
@@ -209,12 +232,21 @@ FP-Growth ve ALS'nin hafifletilmiş birer sürümü: FP-Growth `minSupport=0.010
 
 > ALS'nin benchmark'taki RMSE'si ana deneydekinden yüksek çıkıyor, çünkü 10 yerine 5 iterasyon yapılıyor. Bu bilinçli bir hafifletme.
 
-### 2.6 `08_single_node_baseline.py`: Spark'sız karşılaştırma
-Pandas ile aynı sipariş-ürün verisini yüklüyor ve süreyle bellek kullanımını ölçüyor. Ardından, sık ürün çiftlerinden (pair) kesin support/confidence/lift hesaplayan küçük bir "FP-Growth benzeri" iş yapıyor. Son olarak tek-makine kütüphanelerinin (örn. *mlxtend*) isteyeceği **one-hot** matrisin boyutunu tahmin ediyor. Amaç "Spark şart" demek değil, **neyin nerede darboğaz olduğunu** sayıyla göstermek.
+### 2.6 `08_single_node_baseline.py`: pandas vs Spark, aynı makinede
+Recitation 4'teki karşılaştırmanın aynısı: dört işlem (CSV yükleme, sepet sayma, ürün başına sepet, sık ürün çiftlerinden kesin kurallar) aynı makinede hem **pandas** hem **Spark `local[*]`** ile, aynı yöntemle (1 ısınma + tekrarların medyanı) ölçülüyor → `single_node_vs_spark.csv`. pandas CSV'yi hem varsayılan motorla hem çok iş parçacıklı **pyarrow** motoruyla okuyor. Ayrıca tek-makine kütüphanelerinin (örn. *mlxtend*) isteyeceği **one-hot** matrisin boyutu hesaplanıyor (bellekte kurulmadan). Küçük veride pandas'ın daha hızlı çıkması beklenen ve dürüst bir sonuç: Spark her işte görev dağıtma ve JVM maliyeti ödüyor; avantajı veri veya arama uzayı tek makineyi aştığında ortaya çıkıyor.
 
-### 2.7 `05_plot_results.py`, `09_export_report_data.py`, `06_build_pptx.py`
-- **`05`** grafikleri çiziyor: 1:1 format karşılaştırması (hata çubuklu), "hash partition vs read split" diye açıkça etiketlenmiş partition grafiği, FP-Growth kuralları, aşama bazında speedup (tekrar varsa hata çubuklu). Event log ve ranking çıktıları varsa iki ek grafik daha üretiyor. Eski formattaki çıktılarla da çalışıyor.
-- **`09`** projenin "tek doğruluk kaynağı" (**single source of truth**) adımı. Bütün sayıları çıktı dosyalarından okuyup `report/generated/metrics.tex` dosyasına LaTeX makroları olarak (`\newcommand{\AlsRmseInstacart}{0.6562}` gibi), tabloları da `tab_*.tex` olarak yazıyor. Rapor ve Beamer bu dosyaları `\input` ile içeri alıyor. Eksik bir değer kırmızı **??** olarak görünüyor, yani hiçbir sayı sessizce eski kalamıyor. Grafikleri de `report/figures` ve `presentation/figures` klasörlerine kopyalıyor.
+### 2.7 `10_spark_tuning_experiments.py`: Spark'ın kendi ayarları
+Lecture 7'nin performans kontrol listesindeki (s.91) dört ayarı ölçüyor, her biri ısınma + `TUNING_REPEATS` tekrarın medyanı:
+- **A. Shuffle partition sayısı × AQE**: `{çekirdek, 2×, 4×, 200}` × AQE açık/kapalı, iki iş üzerinde (sepet `groupBy`'ı ve sipariş join'i).
+- **B. Join stratejisi**: `autoBroadcastJoinThreshold=-1` ile zorlanan sort-merge join vs `F.broadcast` ipucu; iki plan `outputs/plans/10_*.txt`'ye yazılıyor.
+- **C. Arrow**: 1 milyon satırın `toPandas()` ile aktarımı, Arrow kapalı/açık.
+- **D. Cache**: Aynı sorgu her seferinde Parquet'ten okunarak vs `cache()` edilmiş DataFrame'den.
+
+Çıktılar `spark_tuning.csv` ve `spark_tuning.json`. Smoke testte (sentetik veri, 8 çekirdek) 200 partition AQE kapalıyken sepet `groupBy`'ını 8 partition'a göre ~15 kat yavaşlattı; AQE açıkken fark ~3 kata indi. Bu, AQE'nin küçük parçaları birleştirmesinin etkisi.
+
+### 2.8 `05_plot_results.py`, `09_export_report_data.py`, `06_build_pptx.py`
+- **`05`** grafikleri çiziyor ve her girdi dosyası varsa ilgili grafiği üretiyor (eksik adım grafiği atlatır, scripti durdurmaz): 1:1 format karşılaştırması, hash partition dengesi, FP-Growth kuralları, ALS ızgarası + baseline/varsayılan/seçilen RMSE, ranking ızgarası ve test metrikleri, ortam bazında speedup (yerel ve Dataproc), event log metrikleri, Spark ayar deneyleri, pandas vs Spark. Renkler `plot_style.py`'den.
+- **`09`** projenin "tek doğruluk kaynağı" (**single source of truth**) adımı. Bütün sayıları çıktı dosyalarından okuyup `report/generated/metrics.tex` dosyasına LaTeX makroları olarak (`\newcommand{\RmseInstacart}{0.6562}` gibi), tabloları da `tab_*.tex` olarak yazıyor. Rapor ve Beamer bu dosyaları `\input` ile içeri alıyor. Eksik bir değer kırmızı **??** olarak görünüyor, yani hiçbir sayı sessizce eski kalamıyor. Henüz hiç üretilmemiş değerler de (ör. Dataproc çalıştırılmadan `\DpSpeedupTotalTwo`) `.tex` dosyaları taranarak `??` olarak tanımlanıyor; böylece derleme "undefined control sequence" hatasıyla durmuyor. Dataproc değerleri `Dp` önekiyle ayrı makrolar. Grafikleri de `report/figures` ve `presentation/figures` klasörlerine kopyalıyor.
 - **`06`** PowerPoint'i **python-pptx** ile koddan üretiyor. Sayıları `09`'un yazdığı `presentation/generated/metrics.json` dosyasından okuyor.
 
 ```mermaid
@@ -229,26 +261,32 @@ flowchart LR
 
 > ⚠️ Overleaf kullanılıyorsa `generated/` ve `figures/` klasörleri de yüklenmeli, yoksa derleme `\input` hatası verir.
 
+### 2.9 `notebooks/walkthrough.ipynb`: Etkileşimli tur
+Recitation notebook'larının sırasını izliyor: **SETTINGS** hücresi → ortam kontrolü (Java, pyspark/pandas/pyarrow sürümleri) → Spark oturumu → `partitionBy` ile yazılmış Parquet klasörleri → `explain("formatted")` ile lazy evaluation ve partition pruning → broadcast açık/kapalı iki planın karşılaştırması → kaydedilmiş FP-Growth ve implicit ALS modellerinin `load()` ile açılıp kural ve öneri üretmesi → `outputs/` tabloları ve grafikleri. Hiçbir modeli yeniden eğitmiyor. `USE_SMOKE_OUTPUT = True` ile smoke test çıktıları üzerinde de çalışıyor. Açmak için: `uv sync --extra notebook && .venv/bin/jupyter lab notebooks/`.
+
 ---
 
 ## 3. Hangi script hangi çıktıyı üretiyor?
 
 ```mermaid
 flowchart LR
-    s1["01_etl_parquet"] --> etl["etl_summary.json"]
+    s1["01_etl_parquet"] --> etl["etl_summary.json<br/>(data_quality, plans)"]
+    s1 & s2 & s3 & s7 & s10 --> plans["plans/*.txt<br/>explain('formatted')"]
+    s2 & s3 & s7 --> models[("data/models/")]
+    s10["10_spark_tuning"] --> st["spark_tuning.csv / .json"]
     s1 --> pd["partition_distribution.csv<br/>read_split_distribution.csv"]
     s1 --> cvp["csv_vs_parquet_benchmark.csv"]
     s2["02_fpgrowth"] --> fs["fpgrowth_summary.json<br/>fpgrowth_experiments.csv"]
     s2 --> ar["association_rules.csv<br/>top_frequent_itemsets.csv"]
     s2 --> ho["holdout_rule_eval.csv<br/>aisle_association_rules.csv"]
-    s3["03_als"] --> am["als_metrics.json<br/>sample_recommendations.csv"]
-    s7["07_als_implicit_ranking"] --> rk["ranking_metrics.csv / .json"]
-    s4["04_run_benchmarks<br/>+ 04_benchmark_job"] --> wb["worker_benchmarks.csv<br/>spark_ui_*workers.json"]
+    s3["03_als"] --> am["als_metrics.json · als_tuning.csv<br/>als_results.csv · sample_recommendations.csv"]
+    s7["07_als_implicit_ranking"] --> rk["ranking_metrics.csv / .json<br/>ranking_tuning.csv"]
+    s4["04_run_benchmarks<br/>+ 04_benchmark_job"] --> wb["worker_benchmarks.csv<br/>(Dataproc: worker_benchmarks_dataproc.csv)<br/>spark_ui_*workers.json"]
     s4 --> ev["eventlogs/"] --> s4b["04b_parse_eventlogs"] --> sm["benchmark_stage_metrics.csv"]
-    s8["08_single_node_baseline"] --> sn["single_node_baseline.json"]
-    etl & pd & cvp & ar & wb & sm & rk --> s5["05_plot_results"]
+    s8["08_single_node_baseline"] --> sn["single_node_baseline.json<br/>single_node_vs_spark.csv"]
+    etl & pd & cvp & ar & am & wb & sm & rk & st & sn --> s5["05_plot_results"]
     s5 --> fig["figures/*.png<br/>worker_benchmarks_with_speedup.csv"]
-    etl & fs & ho & am & rk & wb & sn & fig --> s9["09_export_report_data"]
+    etl & fs & ho & am & rk & wb & sn & st & fig --> s9["09_export_report_data"]
     s9 --> gen["report/generated/<br/>presentation/generated/"]
     gen --> s6["06_build_pptx"]
 ```
@@ -322,14 +360,15 @@ Ayrıntısı [02 / bölüm 8](02_KAVRAMLAR_VE_YONTEMLER.md#8-speedup-verimlilik-
 | 5 | **Hash çakışması** (`xxhash64 % 50M`) | ✅ `zipWithIndex` ile çakışmasız ID. Eski yöntemin çakışma sayısı ölçülüyor |
 | 6 | **Benchmark'lar tek seferlikti,** sabit sırayla | ✅ 3 tekrar, karışık sıra, ortalama ± std, hata çubukları, event log |
 | 7 | **Rapordaki sayılar JSON'la tutarsızdı** (ör. 16.05 s ve 15.26 s) | ✅ Rapor ve sunum sayıları `09` tarafından üretiliyor. Elle yazılmış sayı kalmadı |
-| 8 | **Hiperparametre araması yok** | ⏳ Açık. 07, `ALS_RANKS` ile implicit ALS için birkaç `rank` denemeye izin veriyor, ama sistematik bir `CrossValidator` araması "future work" olarak kaldı. **Cross-validation** (çapraz doğrulama), veriyi k parçaya bölüp her parçayı sırayla test seti yaparak en iyi hiperparametreyi seçme yöntemi |
+| 8 | **Hiperparametre araması yok** | ✅ 03: train örnekleminde `TrainValidationSplit` ile `rank × regParam`; 07: zamansal validation siparişiyle `rank × alpha × regParam`. Test verisi seçimde kullanılmıyor. Tek bölmeli TVS seçildi; **cross-validation** (veriyi k parçaya bölüp k kez eğitmek) k kat daha pahalı olduğu için kullanılmadı |
 | 9 | **Öneri değerlendirmesi sadece RMSE'ydi** | ✅ 07: temporal split, implicit ALS, iki popülerlik baseline'ı, P@K/R@K/NDCG@K/MAP@K |
 | 10 | **"Pandas'a sığmaz" iddiası test edilmemişti** | ✅ 08 bunu ölçüyor. İddia "one-hot matris sığmaz" olarak daraltıldı |
-| 11 | **Docker imajında pandas yoktu** | ✅ Özel Dockerfile |
+| 11 | **Docker imajında pandas yoktu** | ✅ Özel Dockerfile (pandas + pyarrow, derleme sırasında import kontrolü) |
+| 12 | **Ders materyalleriyle uyum** (şema, explain, broadcast, partitionBy, model kaydı, ayar dosyası, Dataproc...) | ✅ Ayrıntı: [05_DERS_UYUM_REVIEW.md](05_DERS_UYUM_REVIEW.md) |
 
 **Hâlâ geçerli sınırlılıklar** (raporda da yazıyor):
-- Bütün "küme" tek fiziksel makinede çalışıyor. Ölçeklenme sonuçları ayrı sunuculara doğrudan genellenemez.
-- Düzeltilmiş kod henüz tam veriyle çalıştırılmadı. Sözdizimi kontrolleri ve sentetik verili testler geçti, ama Spark scriptleri Java/PySpark olan bir makinede çalıştırılınca doğrulanmış olacak.
+- Yerel "küme" tek fiziksel makinede çalışıyor. Ayrı makinelerle karşılaştırma için Dataproc scriptleri hazır ama **henüz çalıştırılmadı** (Google Cloud hesabı ve kredi gerekiyor).
+- Düzeltilmiş kod henüz tam veriyle çalıştırılmadı. Bütün Spark adımları (01, 02, 03, 07, 04, 10, 08) Docker'da sentetik veriyle uçtan uca çalıştı (`scripts/dev/smoke_test.sh`), 05/09/06 bu çıktılarla figür, LaTeX makroları ve sunum üretti, walkthrough notebook'unun hücreleri hatasız çalıştı. Sentetik verideki sayıların anlamı yok; gerçek sonuçlar tam veriyle yeniden çalıştırınca çıkacak.
 
 ---
 
@@ -363,13 +402,19 @@ C: Logaritmik bir dönüşüm (`1 + ln(2c)`, 5'te sınırlı) kullandık: ilk te
 C: Eğitimde hiç görülmemiş bir kullanıcı ya da ürün için model tahmin üretemiyor (NaN). "drop" bu satırları değerlendirmeden çıkarıyor, aksi halde RMSE de NaN olurdu. Kaç satırın atıldığını kaynak bazında raporluyoruz, çünkü atılanlar çoğunlukla Amazon'un tek yorumlu kullanıcıları ve bu da kalan test setini "kolaylaştırabilir".
 
 **S: 4 worker neden 2 worker'dan yavaş?**
-C: Toplam sürede öyle, çünkü FP-Growth'un shuffle yükü işçi sayısıyla büyüyor: Karp–Flatt metriği 0.37'den 0.81'e çıkıyor. Bütün işçiler aynı fiziksel makinenin diskini, belleğini ve loopback ağını paylaşıyor. Event log metrikleri (shuffle baytı, fetch wait, GC) hangisinin baskın olduğunu gösteriyor. Hesaplama ağırlıklı ALS ise 4 worker'da da hızlanmaya devam etti. Ayrı makinelerden oluşan bir kümede tablonun değişeceği makul bir hipotez, ama test etmedik.
+C: Toplam sürede öyle, çünkü FP-Growth'un shuffle yükü işçi sayısıyla büyüyor: Karp–Flatt metriği 0.37'den 0.81'e çıkıyor. Bütün işçiler aynı fiziksel makinenin diskini, belleğini ve loopback ağını paylaşıyor. Event log metrikleri (shuffle baytı, fetch wait, GC) hangisinin baskın olduğunu gösteriyor. Hesaplama ağırlıklı ALS ise 4 worker'da da hızlanmaya devam etti. Ayrı makinelerde tablonun değişip değişmediğini görmek için aynı benchmark Dataproc'ta 1/2/4 executor ile çalıştırılacak şekilde hazırlandı.
 
 **S: Ölçümleriniz ne kadar güvenilir?**
 C: Her konfigürasyon 3 kez, karışık sırayla çalıştırıldı; ortalama ± standart sapma veriyoruz. Format karşılaştırması bire bir aynı tablolarda, warm-up + 5 tekrarın medyanıyla yapıldı. Rapordaki her sayı çıktı dosyalarından otomatik üretiliyor.
 
-**S: Bu projenin derin öğrenmeyle ilgisi ne?**
-C: ALS'nin öğrendiği kullanıcı ve ürün vektörleri birer **embedding**. Derin öğrenmeye dayalı öneri sistemleri (örn. *Neural Collaborative Filtering*) aynı fikirden yola çıkıp iç çarpımın yerine bir sinir ağı koyuyor. Train/test ayrımı, holdout ile genelleme testi, L2 regularization ve kare hataya dayalı loss da DL derslerindeki kavramların aynısı.
+**S: Hiperparametreleri nasıl seçtiniz? Test setine bakmadınız mı?**
+C: Hayır. Explicit ALS'de `rank` ve `regParam`'ı train'in bir örnekleminde `TrainValidationSplit` ile seçip tüm train ile yeniden eğittik (Lecture 8: önce örneklem, sonra tam veri). Implicit ALS'de zamanı bir adım geri kaydırdık: her kullanıcının sondan bir önceki siparişi validation oldu. Test verisi her modelde sadece bir kez, en sonda kullanıldı.
+
+**S: Spark'ın ayarlarıyla oynadınız mı?**
+C: Evet, ölçerek. Shuffle partition sayısının (varsayılan 200) birkaç çekirdekli bir makinede çok fazla küçük görev ürettiğini, AQE'nin bunun büyük kısmını telafi ettiğini, küçük ürün tablosunu broadcast etmenin büyük tarafın shuffle'ını kaldırdığını gösterdik. Her iddiayı `explain("formatted")` planıyla da doğruladık (`BroadcastHashJoin`, `Exchange`, `PartitionFilters`).
+
+**S: Bu proje dersin hangi konularını kapsıyor?**
+C: Lecture 7'den şema tanımlama, bozuk satır yönetimi, lazy evaluation ve `explain()`, narrow/wide dönüşümler ve shuffle, broadcast join, AQE, `partitionBy`, cache; Lecture 8'den ML iş akışı, train/validation/test, `TrainValidationSplit`, ALS (explicit ve implicit), FP-Growth, `RankingEvaluator`, checkpoint ve model kaydetme. Recitation'lardan ise Dataproc kurulumu, Arrow, Docker smoke testi, ayar hücresi ve pandas-Spark karşılaştırması.
 
 ---
 

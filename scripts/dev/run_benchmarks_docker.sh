@@ -8,11 +8,11 @@
 # runs used 2g per worker; set WORKER_MEMORY=2g EXECUTOR_MEMORY=1800m if Docker
 # has at least ~12 GB.
 #
-#   bash scripts/04_run_benchmarks_docker.sh
-#   REPEATS=1 WORKER_COUNTS="1 2" bash scripts/04_run_benchmarks_docker.sh
+#   bash scripts/dev/run_benchmarks_docker.sh
+#   REPEATS=1 WORKER_COUNTS="1 2" bash scripts/dev/run_benchmarks_docker.sh
 set -euo pipefail
 
-PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 IMAGE="${IMAGE:-yzv411-spark:3.5.5}"
 REPEATS="${REPEATS:-3}"
 WORKER_COUNTS="${WORKER_COUNTS:-1 2 4}"
@@ -33,7 +33,7 @@ if [ "${1:-}" != "--inside" ]; then
         -e WORKER_MEMORY="$WORKER_MEMORY" -e EXECUTOR_MEMORY="$EXECUTOR_MEMORY" \
         -e DRIVER_MEMORY="$DRIVER_MEMORY" \
         ${BENCH_REPEATS:+-e BENCH_REPEATS="$BENCH_REPEATS"} \
-        "$IMAGE" bash /work/scripts/04_run_benchmarks_docker.sh --inside
+        "$IMAGE" bash /work/scripts/dev/run_benchmarks_docker.sh --inside
 fi
 
 # ---------------- inside the container ----------------

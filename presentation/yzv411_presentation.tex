@@ -9,6 +9,8 @@
 \usepackage{booktabs}
 \usepackage{graphicx}
 \usepackage{amsmath}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
 
 \definecolor{ituBlue}{RGB}{24, 58, 107}
 \definecolor{accentTeal}{RGB}{27, 158, 119}
@@ -25,6 +27,9 @@
 % start a new table cell before \bottomrule.
 \makeatletter\newcommand{\tablerows}[1]{\@@input #1.tex }\makeatother
 \input{generated/metrics}
+% Figures produced by 05_plot_results.py: a framed placeholder instead of a build error before the run
+\newcommand{\genfig}[2]{\IfFileExists{#2}{\includegraphics[#1]{#2}}{\fbox{\parbox[c][2.5cm][c]{0.9\linewidth}{\centering\missing{} \texttt{\detokenize{#2}} not generated yet}}}}
+
 
 \title[YZV411E Big Data Analytics]{Large Scale Market Basket and Product Recommendation System with Apache Spark}
 \subtitle{YZV411E --- Big Data Analytics Final Project}
@@ -43,13 +48,14 @@
 \begin{frame}{1. Problem \& Motivation}
     \begin{columns}[T]
         \begin{column}{0.52\textwidth}
+            \small
             \textbf{Challenge}
             \begin{itemize}
                 \item Grocery platforms produce millions of baskets and tens of millions of user--item interactions.
                 \item Generic single-node FP-Growth needs a one-hot basket matrix: \textbf{$\approx$\SnOneHotGiB{}~GiB} for our data.
                 \item The raw rows fit in RAM (\SnFrameMiB{}~MiB in Pandas), so this is a \textbf{scalability study}, not a ``Pandas crashes'' claim.
             \end{itemize}
-            \vspace{0.3cm}
+            \vspace{0.15cm}
             \textbf{Objectives}
             \begin{enumerate}
                 \item Distributed Spark pipeline on $>$1~GiB of e-commerce data.
@@ -101,23 +107,56 @@
 \end{frame}
 
 % ---------------------------------------------------------
-\begin{frame}{3. Where Spark Runs}
+\begin{frame}{3. Pipeline}
+    \centering
+    \begin{tikzpicture}[
+        font=\footnotesize, node distance=4mm and 5mm,
+        box/.style={draw, rounded corners=2pt, align=center, inner sep=4pt, minimum height=9mm},
+        data/.style={box, fill=gray!12},
+        stage/.style={box, fill=ituBlue!8, text width=3.5cm},
+        arr/.style={-{Stealth[length=2mm]}, semithick}]
+      \node[data, text width=2.4cm] (csv) {Raw CSV\\Instacart, Amazon (\RawCsvGiB{}~GiB)};
+      \node[stage, right=of csv, text width=3.6cm] (etl) {\textbf{01 ETL}\\DDL schema, bad-record counts, \texttt{partitionBy}};
+      \node[data, right=of etl, text width=2.0cm] (pq) {Parquet\\(Snappy)};
+      \node[stage, below=7mm of csv, xshift=6mm] (fp) {\textbf{02 FP-Growth}\\sweep, holdout, aisles};
+      \node[stage, right=of fp] (als) {\textbf{03 Explicit ALS}\\tuning, RMSE vs.\ baseline};
+      \node[stage, right=of als] (rk) {\textbf{07 Implicit ALS}\\ranking, temporal split};
+      \node[stage, below=of fp] (bench) {\textbf{04 Benchmark}\\1/2/4 workers, event logs};
+      \node[stage, right=of bench] (tune) {\textbf{10 Spark tuning}\\partitions, AQE, joins, Arrow};
+      \node[stage, right=of tune] (sn) {\textbf{08 pandas vs.\ Spark}\\one machine};
+      \node[data, below=5mm of tune, text width=9cm] (out) {outputs/: CSV, JSON, saved models, physical plans $\rightarrow$ \textbf{05} figures, \textbf{09} every number in report and slides};
+      \draw[arr] (csv) -- (etl);
+      \draw[arr] (etl) -- (pq);
+      \draw[arr] (pq.south) -- ++(0,-2.5mm) -| (rk.north);
+      \draw[arr] (pq.south) ++(0,-2.5mm) -| (als.north);
+      \draw[arr] (pq.south) ++(0,-2.5mm) -| (fp.north);
+      \draw[arr] (bench.south) -- ++(0,-2mm) -| (out.north);
+      \draw[arr] (sn.south) -- ++(0,-2mm) -| (out.north);
+      \draw[arr] (tune) -- (out);
+    \end{tikzpicture}
+    \vspace{0.2cm}
+
+    \small No number on these slides is typed by hand: all of them come from the run's outputs.
+\end{frame}
+
+% ---------------------------------------------------------
+\begin{frame}{4. Where Spark Runs}
     \begin{itemize}
-        \item \textbf{Standalone:} 1 Master (\texttt{7077}, UI \texttt{8080}) + 1, 2 or 4 Workers (2 cores, 2~GB each) on one host; Docker image as alternative.
-        \item \textbf{Dataproc:} the same scripts via \texttt{spark-submit} on YARN, data on \texttt{gs://}, idle cluster deletes itself.
-        \item One \texttt{settings.py} for every parameter; declared CSV schemas; bad rows counted, not silently lost.
+        \item \textbf{One code base, three run modes:} \texttt{local[*]}, \textbf{Standalone} (1 master + 1, 2 or 4 worker JVMs) and \textbf{Dataproc} (\texttt{spark-submit} on YARN, data on \texttt{gs://}); one Docker image for a fixed software stack.
+        \item \textbf{This run:} \texttt{\EnvMode} \EnvDocker{} on an \EnvCpu{} (\EnvThreads{} threads, \EnvMemGiB{}~GiB); benchmark workers with \BenchCoresPerWorker{} cores and \BenchEnvExecutorMem{} each.
+        \item \ifDataprocRun Dataproc run on separate VMs (results on the scaling slide). \else Dataproc scripts are ready (separate VMs, idle cluster deletes itself); not run for this version. \fi
     \end{itemize}
-    \vspace{0.15cm}
+    \vspace{0.1cm}
     \begin{center}
-        \includegraphics[width=0.9\textwidth,height=0.6\textheight,keepaspectratio]{figures/spark_ui.jpg}
+        \includegraphics[width=0.9\textwidth,height=0.55\textheight,keepaspectratio]{figures/spark_ui.jpg}
     \end{center}
 \end{frame}
 
 % ---------------------------------------------------------
-\begin{frame}{4. CSV vs.\ Parquet \& Partition Balance}
+\begin{frame}{5. CSV vs.\ Parquet \& Partition Balance}
     \begin{columns}[T]
         \begin{column}{0.52\textwidth}
-            \includegraphics[width=\textwidth]{figures/csv_vs_parquet.png}
+            \genfig{width=\textwidth}{figures/csv_vs_parquet.png}
             \small
             \begin{itemize}
                 \item \textbf{Like-for-like} (1:1 conversion, \BenchRepeats{} runs): \textbf{\FmtCompression} smaller, \textbf{\FmtAggSpeedup} faster aggregates.
@@ -125,7 +164,7 @@
             \end{itemize}
         \end{column}
         \begin{column}{0.46\textwidth}
-            \includegraphics[width=\textwidth]{figures/partition_balance.png}
+            \genfig{width=\textwidth}{figures/partition_balance.png}
             \small
             \begin{itemize}
                 \item Hash partitions measured \textbf{before write}: max/min \textbf{\HashSkew}.
@@ -137,7 +176,7 @@
 \end{frame}
 
 % ---------------------------------------------------------
-\begin{frame}{5. Market Basket Analysis (FP-Growth)}
+\begin{frame}{6. Market Basket Analysis (FP-Growth)}
     \begin{columns}[T]
         \begin{column}{0.42\textwidth}
             \scriptsize
@@ -159,13 +198,13 @@
             \end{itemize}
         \end{column}
         \begin{column}{0.56\textwidth}
-            \includegraphics[width=\textwidth]{figures/fpgrowth_rules.png}
+            \genfig{width=\textwidth}{figures/fpgrowth_rules.png}
         \end{column}
     \end{columns}
 \end{frame}
 
 % ---------------------------------------------------------
-\begin{frame}{6. Explicit ALS: Tuning and Error vs.\ Baseline}
+\begin{frame}{7. Explicit ALS: Tuning and Error vs.\ Baseline}
     \begin{columns}[T]
         \begin{column}{0.50\textwidth}
             \small
@@ -198,7 +237,7 @@
 \end{frame}
 
 % ---------------------------------------------------------
-\begin{frame}{7. Next-Basket Recommendation as Ranking}
+\begin{frame}{8. Next-Basket Recommendation as Ranking}
     \small
     Tune on the last \texttt{prior} order (validation), then train on all \texttt{prior} orders and predict each user's \textbf{last order} once (\RankEvalUsers{} users, $K=\RankK$, Spark \texttt{RankingEvaluator}).
     \vspace{0.2cm}
@@ -221,9 +260,9 @@
 \end{frame}
 
 % ---------------------------------------------------------
-\begin{frame}{8. Scaling: 1 vs.\ 2 vs.\ 4 Workers (\BenchRuns{} Runs Each)}
+\begin{frame}{9. Scaling: 1 vs.\ 2 vs.\ 4 Workers (\BenchRuns{} Runs Each)}
     \begin{center}
-        \includegraphics[width=0.78\textwidth]{figures/speedup_benchmark.png}
+        \genfig{width=0.78\textwidth}{figures/speedup_benchmark.png}
     \end{center}
     \vspace{-0.3cm}
     \begin{center}
@@ -237,13 +276,18 @@
         \end{tabular}
     \end{center}
     \footnotesize
-    Karp--Flatt $e_p$ rising with $p$ $\Rightarrow$ overhead grows with workers (not a fixed Amdahl fraction); event logs: FP-Growth fetch wait \FetchFpOne{}~s $\rightarrow$ \FetchFpFour{}~s, GC \GcFpOne{}~s $\rightarrow$ \GcFpFour{}~s (1 $\rightarrow$ 4 workers). Dataproc (separate VMs): total speedup \DpSpeedupTotalTwo{} (2) and \DpSpeedupTotalFour{} (4 executors).
+    \ifStandaloneBenchRun
+    Karp--Flatt $e_p$ (FP-Growth \KfFpTwo{} $\rightarrow$ \KfFpFour, ALS \KfAlsTwo{} $\rightarrow$ \KfAlsFour): a value that rises with $p$ means overhead that grows with the workers, not a fixed Amdahl fraction. Event logs, 1 $\rightarrow$ 4 workers: FP-Growth fetch wait \FetchFpOne{}~s $\rightarrow$ \FetchFpFour{}~s, GC \GcFpOne{}~s $\rightarrow$ \GcFpFour{}~s. All workers share one host.
+    \else
+    The scaling benchmark has not been run for this version.
+    \fi
+    \ifDataprocRun Dataproc (separate VMs): total speedup \DpSpeedupTotalTwo{} (2) and \DpSpeedupTotalFour{} (4 executors).\fi
 \end{frame}
 
 % ---------------------------------------------------------
-\begin{frame}{9. Tuning Spark: Partitions, AQE, Joins, Arrow, Cache}
+\begin{frame}{10. Tuning Spark: Partitions, AQE, Joins, Arrow, Cache}
     \begin{center}
-        \includegraphics[width=\textwidth]{figures/spark_tuning.png}
+        \genfig{width=\textwidth}{figures/spark_tuning.png}
     \end{center}
     \footnotesize
     \begin{itemize}
@@ -254,10 +298,10 @@
 \end{frame}
 
 % ---------------------------------------------------------
-\begin{frame}{10. Do We Need Spark? pandas vs.\ Spark on One Machine}
+\begin{frame}{11. Do We Need Spark? pandas vs.\ Spark on One Machine}
     \begin{columns}[T]
         \begin{column}{0.58\textwidth}
-            \includegraphics[width=\textwidth]{figures/single_node_vs_spark.png}
+            \genfig{width=\textwidth}{figures/single_node_vs_spark.png}
         \end{column}
         \begin{column}{0.40\textwidth}
             \footnotesize
@@ -265,14 +309,14 @@
                 \item Same operations, same machine, same timing.
                 \item pandas load: \SnLoadSec{}~s (default parser), \SnLoadPyarrowSec{}~s (pyarrow engine).
                 \item Pair rules: pandas \SnPandasPairRulesSec{}~s vs.\ Spark \texttt{local[\SnSparkParallelism]} \SnSparkPairRulesSec{}~s.
-                \item Spark pays scheduling/JVM overhead on small data; it wins when data or search space outgrow one machine.
+                \item Where pandas is faster, it avoids Spark's fixed per-job cost (scheduling, JVM, Python$\leftrightarrow$JVM transfer); Spark pays off when data or search space outgrow one machine.
             \end{itemize}
         \end{column}
     \end{columns}
 \end{frame}
 
 % ---------------------------------------------------------
-\begin{frame}{11. Conclusion \& Future Work}
+\begin{frame}{12. Conclusion \& Future Work}
     \begin{columns}[T]
         \begin{column}{0.54\textwidth}
             \textbf{Findings}
@@ -281,14 +325,14 @@
                 \item Hash partitions balanced (\HashSkew); key skew measured.
                 \item FP-Growth rules interpretable and checked on unseen baskets.
                 \item ALS judged against baselines; ranking metrics on a temporal split.
-                \item Single host: total speedup \SpeedupTotalTwo{} (2W) and \SpeedupTotalFour{} (4W).
+                \ifStandaloneBenchRun\item Single host: total speedup \SpeedupTotalTwo{} (2W) and \SpeedupTotalFour{} (4W).\fi
                 \item Hyperparameters chosen on validation data; Spark settings measured; models saved.
             \end{itemize}
         \end{column}
         \begin{column}{0.42\textwidth}
             \begin{block}{Next Steps}
                 \begin{itemize}
-                    \item Weak-scaling study on Dataproc.
+                    \item \ifDataprocRun Weak-scaling study on Dataproc.\else Multi-machine and weak-scaling runs on Dataproc.\fi
                     \item Hybrid: basket rules re-rank ALS candidates.
                     \item Incremental updates with Structured Streaming.
                 \end{itemize}

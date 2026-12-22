@@ -28,6 +28,9 @@
 % start a new table cell before \bottomrule.
 \makeatletter\newcommand{\tablerows}[1]{\@@input #1.tex }\makeatother
 \input{generated/metrics}
+% Figures produced by 05_plot_results.py: a framed placeholder instead of a build error before the run
+\newcommand{\genfig}[2]{\IfFileExists{#2}{\includegraphics[#1]{#2}}{\fbox{\parbox[c][2.5cm][c]{0.9\linewidth}{\centering\missing{} \texttt{\detokenize{#2}} not generated yet}}}}
+
 
 \begin{document}
 
@@ -182,7 +185,7 @@ The \emph{pipeline-level} footprint is a different quantity. It shrinks from \Ra
 
 \begin{figure}[!t]
 \centering
-\includegraphics[width=\columnwidth]{figures/csv_vs_parquet.png}
+\genfig{width=\columnwidth}{figures/csv_vs_parquet.png}
 \caption{Like-for-like storage size and aggregate query time per table.}
 \label{fig:csv_parquet}
 \end{figure}
@@ -194,7 +197,7 @@ The in-memory \texttt{user\_id} layout is not preserved as metadata by \texttt{w
 
 \begin{figure}[!t]
 \centering
-\includegraphics[width=\columnwidth]{figures/partition_balance.png}
+\genfig{width=\columnwidth}{figures/partition_balance.png}
 \caption{Rows per hash partition of the unified table, measured before writing.}
 \label{fig:partition_balance}
 \end{figure}
@@ -243,7 +246,7 @@ Two qualifications apply. First, all \RulesTotal{} rules map one product to one 
 
 \begin{figure}[!t]
 \centering
-\includegraphics[width=\columnwidth]{figures/fpgrowth_rules.png}
+\genfig{width=\columnwidth}{figures/fpgrowth_rules.png}
 \caption{Top 10 association rules by lift.}
 \label{fig:fp_rules}
 \end{figure}
@@ -393,7 +396,7 @@ Under Amdahl's law~\cite{amdahl1967} $e_p$ is constant. If $e_p$ grows with $p$,
 
 \begin{figure}[!t]
 \centering
-\includegraphics[width=\columnwidth]{figures/speedup_benchmark.png}
+\genfig{width=\columnwidth}{figures/speedup_benchmark.png}
 \caption{Execution time by stage and per-stage speedup for 1, 2 and 4 workers.}
 \label{fig:speedup}
 \end{figure}
@@ -455,7 +458,7 @@ Scaling out is one lever; configuring Spark is another. With \TuneCores{} cores 
 
 \begin{figure*}[!t]
 \centering
-\includegraphics[width=\textwidth]{figures/spark_tuning.png}
+\genfig{width=\textwidth}{figures/spark_tuning.png}
 \caption{Shuffle partitions with and without AQE for two workloads, and the effect of broadcasting, Arrow and caching.}
 \label{fig:spark_tuning}
 \end{figure*}
@@ -494,7 +497,7 @@ The same four operations (load the order lines, count baskets, baskets per produ
 
 \begin{figure}[!t]
 \centering
-\includegraphics[width=\columnwidth]{figures/single_node_vs_spark.png}
+\genfig{width=\columnwidth}{figures/single_node_vs_spark.png}
 \caption{Same operations with pandas and Spark \texttt{local[*]} on one machine.}
 \label{fig:single_node}
 \end{figure}

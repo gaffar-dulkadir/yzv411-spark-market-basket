@@ -3,15 +3,19 @@
 # No Java or Python environment is needed on the host, only Docker.
 #
 #   docker build -t yzv411-spark:3.5.5 .
-#   ./scripts/docker_run.sh 01_etl_parquet.py
-#   DRIVER_MEMORY=3g ./scripts/docker_run.sh 08_single_node_baseline.py
+#   ./scripts/dev/docker_run.sh 01_etl_parquet.py
+#   DRIVER_MEMORY=9g ./scripts/dev/docker_run.sh 02_fpgrowth.py   # full data: give Docker >= 12 GB
+#   DRIVER_MEMORY=3g ./scripts/dev/docker_run.sh 08_single_node_baseline.py
+#
+# In local[*] mode the executors live inside the driver JVM: with 5g, FP-Growth at
+# minSupport 0.005 on the full data spends most of its time in garbage collection.
 #
 # The repository is mounted at /work, so data/ and outputs/ are read and written in place.
 # Every variable of scripts/settings.py that is set on the host is passed into the container.
 # Shuffle and spill files stay inside the container (much faster than a Windows bind mount).
 set -euo pipefail
 
-PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 IMAGE="${IMAGE:-yzv411-spark:3.5.5}"
 STEP="${1:?usage: docker_run.sh <step.py> [args]}"; shift
 

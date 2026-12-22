@@ -52,7 +52,7 @@ Every parameter lives in [`scripts/settings.py`](scripts/settings.py) and can be
 │   ├── 10_spark_tuning_experiments.py
 │   ├── bench_stats.py          # speedup / efficiency / Karp-Flatt aggregation
 │   ├── dataproc/               # create / upload / submit / benchmark / delete on Google Cloud Dataproc
-│   └── dev/                    # synthetic data generator + end-to-end smoke test
+│   └── dev/                    # smoke test, synthetic data, Docker-only runners (docker_run.sh, run_benchmarks_docker.sh)
 ├── notebooks/walkthrough.ipynb # guided tour: settings, plans, saved models, results
 ├── outputs/                    # metrics (CSV/JSON), figures/, plans/, eventlogs/
 ├── report/                     # IEEE report (.tex) + generated/ + figures/
@@ -130,6 +130,18 @@ done
 docker compose down
 ```
 Under `spark-submit` the driver JVM starts before the script runs. The driver memory must therefore be passed as `--driver-memory`; the value set in code is ignored. The scaling benchmark script (`04_run_benchmarks.sh`) drives the local Standalone cluster of Option A. For Docker, change `--scale spark-worker=1|2|4` and run `04_benchmark_job.py <workers> <rep>` manually.
+
+### Option B2: every step in Docker, no local Java/Python (also on Windows)
+
+```bash
+docker build -t yzv411-spark:3.5.5 .
+for step in 01_etl_parquet 02_fpgrowth 03_als 07_als_implicit_ranking 10_spark_tuning_experiments; do
+  DRIVER_MEMORY=9g ./scripts/dev/docker_run.sh $step.py      # local[*]; give Docker >= 12 GB of memory
+done
+WORKER_MEMORY=2g EXECUTOR_MEMORY=1800m ./scripts/dev/run_benchmarks_docker.sh   # Standalone master + 1/2/4 workers in one container
+DRIVER_MEMORY=3g ./scripts/dev/docker_run.sh 08_single_node_baseline.py
+```
+In `local[*]` mode the executors run inside the driver JVM, so the driver memory is the memory of the whole job. On Docker Desktop (Windows/macOS) the memory limit is set in its settings or, with WSL2, in `%USERPROFILE%\.wslconfig` (`[wsl2]` / `memory=12GB`).
 
 ### Option C: Google Cloud Dataproc
 

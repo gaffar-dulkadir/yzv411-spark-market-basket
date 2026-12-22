@@ -1,5 +1,8 @@
 """Benchmark aggregation shared by 05_plot_results.py and 09_export_report_data.py (pandas only)."""
 
+import re
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 
@@ -43,3 +46,27 @@ def summarise_benchmarks(bench: pd.DataFrame) -> pd.DataFrame:
         parts.append(out.assign(env=env))
     result = pd.concat(parts, ignore_index=True)
     return result[["env"] + [c for c in result.columns if c != "env"]]
+
+
+def _load_by_env(out: Path, prefix: str, skip=()) -> pd.DataFrame:
+    """Concatenate <prefix>.csv (standalone) and <prefix>_<env>.csv files, adding the env column if missing."""
+    frames = []
+    for f in sorted(Path(out).glob(f"{prefix}*.csv")):
+        if f.name in skip:
+            continue
+        df = pd.read_csv(f)
+        if "env" not in df.columns or df["env"].isna().all():
+            m = re.match(rf"{prefix}_(\w+)\.csv", f.name)
+            df["env"] = m.group(1) if m else "standalone"
+        frames.append(df)
+    return pd.concat(frames, ignore_index=True) if frames else None
+
+
+def load_benchmarks(out: Path) -> pd.DataFrame:
+    """All worker_benchmarks*.csv files (one per environment), or None."""
+    return _load_by_env(out, "worker_benchmarks", skip=("worker_benchmarks_with_speedup.csv",))
+
+
+def load_stage_metrics(out: Path) -> pd.DataFrame:
+    """All benchmark_stage_metrics*.csv files (one per environment), or None."""
+    return _load_by_env(out, "benchmark_stage_metrics")

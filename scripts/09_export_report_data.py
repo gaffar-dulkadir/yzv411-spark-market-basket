@@ -1,9 +1,9 @@
 """
-Step 9: Export every number used by the report and the slides (review finding Ö10).
+Step 9: Export every number used by the report and the slides.
 
-Numbers used to be typed by hand into the LaTeX report, the Beamer slides and
-06_build_pptx.py, and had already drifted from outputs/ (e.g. 16.05 s vs
-15.263 s). This script is the single source of truth. It reads outputs/ and writes:
+Numbers typed by hand into the LaTeX report, the Beamer slides and
+06_build_pptx.py drift from outputs/ after every re-run, so this script is
+the single source of truth. It reads outputs/ and writes:
 
   report/generated/metrics.tex   - one \\newcommand per number (\\RmseOverall, ...)
   report/generated/tab_*.tex     - table bodies (\\input inside table environments)
@@ -20,12 +20,17 @@ Pure Python (pandas only); run after steps 1-8:
 
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 
 import pandas as pd
 
-from bench_stats import summarise_benchmarks
+from bench_stats import load_benchmarks, load_stage_metrics, summarise_benchmarks
+
+# LaTeX macro prefix per benchmark environment (macro names may only contain letters)
+ENV_PREFIX = {"standalone": "", "dataproc": "Dp", "local": "Lc"}
+WORDS = {1: "One", 2: "Two", 3: "Three", 4: "Four", 6: "Six", 8: "Eight"}
 
 MISSING = None
 
@@ -99,6 +104,7 @@ def collect(out: Path):
     als = load_json(out / "als_metrics.json")
     sn = load_json(out / "single_node_baseline.json")
     rk = load_json(out / "ranking_metrics.json")
+    st = load_json(out / "spark_tuning.json")
     v = {}
 
     # --- dataset (legacy *_mb keys are the same MiB numbers) ---
@@ -130,7 +136,18 @@ def collect(out: Path):
         v[f"Unified{src}Rows"] = fint(n)
         v[f"Unified{src}Pct"] = fpct(n / unified) if n and unified else None
 
-    # --- partitioning (K1) ---
+    # --- schema, bad records, sampling ---
+    dq = g(etl, "data_quality", default={})
+    v["SampleFraction"] = fnum(g(etl, "sample_fraction"), 2)
+    v["CsvMode"] = g(etl, "csv_mode")
+    v["InferSchemaSec"] = fnum(g(etl, "schema_inference_sec"), 2)
+    v["DeclaredSchemaSec"] = fnum(g(etl, "declared_schema_sec"), 3)
+    v["AmazonNullKeyRows"] = fint(g(dq, "amazon_reviews", "rows_with_null_key"))
+    v["AmazonRatingOutOfRange"] = fint(g(dq, "amazon_reviews", "rows_rating_out_of_range"))
+    v["OrderProductsNullKeyRows"] = fint(g(dq, "order_products", "rows_with_null_key"))
+    v["OrdersNullKeyRows"] = fint(g(dq, "orders", "rows_with_null_key"))
+
+    # --- partitioning ---
     v["NumHashPartitions"] = fint(g(etl, "num_hash_partitions"))
     v["HashSkew"] = fnum(g(etl, "hash_partition_skew_max_min_ratio"), 3)
     v["NumReadSplits"] = fint(g(etl, "num_read_splits"))
@@ -138,7 +155,7 @@ def collect(out: Path):
     v["TopOnePctShare"] = fpct(g(etl, "top1pct_users_row_share"))
     v["MaxRowsUser"] = fint(g(etl, "max_rows_single_user"))
 
-    # --- like-for-like format benchmark (K2) ---
+    # --- like-for-like format benchmark ---
     v["BenchRepeats"] = fint(g(etl, "bench_repeats"))
     v["FmtCsvMiB"] = fnum(g(etl, "format_csv_size_mib"), 1)
     v["FmtPqMiB"] = fnum(g(etl, "format_parquet_size_mib"), 1)
@@ -200,7 +217,7 @@ def collect(out: Path):
     v["AisleItemsets"], v["AisleRules"] = fint(g(al, "frequent_itemsets")), fint(g(al, "association_rules"))
     v["AisleMaxAnte"] = fint(g(al, "max_antecedent_size"))
 
-    # --- explicit ALS (K3a, m3, Ö1) ---
+    # --- explicit ALS ---
     v["AlsTrainRows"], v["AlsTestRows"] = fint(g(als, "train_rows")), fint(g(als, "test_rows"))
     v["AlsEvalRows"] = fint(g(als, "evaluated_test_rows"))
     v["AlsTrainSec"], v["AlsEvalSec"] = fnum(g(als, "train_sec"), 1), fnum(g(als, "eval_sec"), 1)
@@ -212,6 +229,17 @@ def collect(out: Path):
         v[f"Std{S}"] = fnum(g(als, "per_source", src, "target_std"), 3)
         v[f"ColdDrop{S}"] = fpct(g(als, "per_source", src, "cold_start_dropped_share"))
         v[f"RmseGain{S}"] = fnum(g(als, "per_source", src, "rmse_improvement_over_baseline_pct"), 1)
+        v[f"RmseDefault{S}"] = fnum(g(als, "per_source", src, "default_rmse"), 4)
+    tun = g(als, "tuning", default={})
+    v["AlsTuneSampleFrac"] = fpct(g(tun, "sample_fraction"), 0)
+    v["AlsTuneSampleRows"] = fint(g(tun, "sample_rows"))
+    v["AlsTuneGridSize"] = fint(g(tun, "grid_size"))
+    v["AlsTuneSec"] = fnum(g(tun, "tune_sec"), 1)
+    v["AlsBestValRmse"] = fnum(g(tun, "best_validation_rmse"), 4)
+    v["AlsBestRank"], v["AlsBestReg"] = fint(g(als, "rank")), fnum(g(als, "reg_param"), 2)
+    v["AlsDefaultRank"], v["AlsDefaultReg"] = fint(g(als, "default_rank")), fnum(g(als, "default_reg_param"), 2)
+    v["AlsMaxIter"] = fint(g(als, "max_iter"))
+    v["RmseDefaultOverall"] = fnum(g(als, "overall_default_rmse"), 4)
     v["MinItemBuyers"] = fint(g(als, "min_item_buyers"))
     div = g(als, "recommendation_diversity", default={})
     unf = g(div, "unfiltered_candidates", default={})
@@ -221,9 +249,14 @@ def collect(out: Path):
     v["CovFiltDistinct"], v["CovFiltJaccard"] = fint(g(filt, "distinct_items_recommended")), fnum(g(filt, "mean_pairwise_jaccard"), 2)
     v["CovFiltEligible"] = fint(g(filt, "eligible_items"))
 
-    # --- ranking (K3b) ---
+    # --- ranking ---
     v["RankK"] = fint(g(rk, "k"))
     v["RankEvalUsers"] = fint(g(rk, "eval_users"))
+    v["ImplicitBestRank"] = fint(g(rk, "best_implicit", "rank"))
+    v["ImplicitBestAlpha"] = fnum(g(rk, "best_implicit", "alpha"), 0)
+    v["ImplicitBestReg"] = fnum(g(rk, "best_implicit", "reg_param"), 2)
+    v["ImplicitBestValNdcg"] = fnum(g(rk, "best_implicit", "ndcgAtK"), 3)
+    v["ImplicitGridSize"] = fint(len(g(rk, "tuning", default=[])) or None)
     rank_df = load_csv(out / "ranking_metrics.csv")
     if rank_df is not None:
         for prefix, S in [("global_popularity", "GlobalPop"), ("personal_popularity", "PersonalPop"),
@@ -233,34 +266,55 @@ def collect(out: Path):
                 best = row.sort_values("ndcgAtK", ascending=False).iloc[0]
                 v[f"PK{S}"], v[f"Ndcg{S}"] = fnum(best["precisionAtK"], 3), fnum(best["ndcgAtK"], 3)
 
-    # --- benchmarks (Ö4) ---
-    bench = load_csv(out / "worker_benchmarks.csv")
+    # --- benchmarks: standalone macros keep their names, other environments get a prefix (Dp = Dataproc) ---
+    bench = load_benchmarks(out)
     if bench is not None:
-        s = summarise_benchmarks(bench)
-        v["BenchRuns"] = fint(s["n_runs"].min())
-        words = {1: "One", 2: "Two", 4: "Four", 8: "Eight"}
-        for _, r in s.iterrows():
-            w = words.get(int(r["workers"]))
-            if not w:
+        for env, e in summarise_benchmarks(bench).groupby("env"):
+            pre = ENV_PREFIX.get(env)
+            if pre is None:
                 continue
-            v[f"Total{w}"] = fnum(r["total_mean"], 1)
-            for stage, S in [("total", "Total"), ("als", "Als"), ("fpgrowth", "Fp")]:
-                v[f"Speedup{S}{w}"] = fx(r[f"{stage}_speedup"])
-                v[f"Eff{S}{w}"] = fpct(r[f"{stage}_efficiency_pct"] / 100, 0)
-                kf = r[f"{stage}_karp_flatt"]
-                if not pd.isna(kf):  # undefined for the 1-worker baseline
-                    v[f"Kf{S}{w}"] = fnum(kf, 2)
-    stage = load_csv(out / "benchmark_stage_metrics.csv")
+            v[f"{pre}BenchRuns"] = fint(e["n_runs"].min())
+            for _, r in e.iterrows():
+                w = WORDS.get(int(r["workers"]))
+                if not w:
+                    continue
+                v[f"{pre}Total{w}"] = fnum(r["total_mean"], 1)
+                for stage, S in [("total", "Total"), ("als", "Als"), ("fpgrowth", "Fp")]:
+                    v[f"{pre}Speedup{S}{w}"] = fx(r[f"{stage}_speedup"])
+                    v[f"{pre}Eff{S}{w}"] = fpct(r[f"{stage}_efficiency_pct"] / 100, 0)
+                    kf = r[f"{stage}_karp_flatt"]
+                    if not pd.isna(kf):  # undefined for the baseline worker count
+                        v[f"{pre}Kf{S}{w}"] = fnum(kf, 2)
+    stage = load_stage_metrics(out)
     if stage is not None:
-        sm = stage.groupby(["group", "workers"]).mean(numeric_only=True)
-        for grp, G in [("fpgrowth", "Fp"), ("als", "Als")]:
-            for wk, W in [(1, "One"), (4, "Four")]:
-                if (grp, wk) in sm.index:
-                    v[f"Shuffle{G}{W}"] = fnum(sm.loc[(grp, wk), "shuffle_read_mb"], 0)
-                    v[f"Fetch{G}{W}"] = fnum(sm.loc[(grp, wk), "fetch_wait_sec"], 1)
-                    v[f"Gc{G}{W}"] = fnum(sm.loc[(grp, wk), "gc_sec"], 1)
+        sm = stage.groupby(["env", "group", "workers"]).mean(numeric_only=True)
+        for (env, grp, wk), r in sm.iterrows():
+            pre, G, W = ENV_PREFIX.get(env), {"fpgrowth": "Fp", "als": "Als"}.get(grp), WORDS.get(int(wk))
+            if pre is None or not G or not W:
+                continue
+            v[f"{pre}Shuffle{G}{W}"] = fnum(r["shuffle_read_mb"], 0)
+            v[f"{pre}Fetch{G}{W}"] = fnum(r["fetch_wait_sec"], 1)
+            v[f"{pre}Gc{G}{W}"] = fnum(r["gc_sec"], 1)
 
-    # --- single node (Ö5) ---
+    # --- Spark configuration experiments (10) ---
+    v["TuneCores"] = fint(g(st, "cores"))
+    v["TuneRepeats"] = fint(g(st, "repeats"))
+    for key, name in [("best_basket_groupby", "BestPartsBasket"), ("best_orders_join", "BestPartsJoin")]:
+        v[name] = fint(g(st, key, "shuffle_partitions"))
+        v[name + "Aqe"] = {"true": "on", "false": "off"}.get(str(g(st, key, "aqe")).lower())
+        v[name + "Sec"] = fnum(g(st, key, "median_sec"), 2)
+    v["DefaultPartsBasketSec"] = fnum(g(st, "default_200_aqe_on_basket_sec"), 2)
+    v["DefaultPartsBasketNoAqeSec"] = fnum(g(st, "default_200_aqe_off_basket_sec"), 2)
+    v["SortMergeJoinSec"], v["BroadcastJoinSec"] = fnum(g(st, "sort_merge_join_sec"), 2), fnum(g(st, "broadcast_join_sec"), 2)
+    v["ToPandasRows"] = fint(g(st, "to_pandas_rows"))
+    v["ToPandasNoArrowSec"], v["ToPandasArrowSec"] = fnum(g(st, "to_pandas_arrow_off_sec"), 2), fnum(g(st, "to_pandas_arrow_on_sec"), 2)
+    v["DiskReadSec"], v["CachedReadSec"] = fnum(g(st, "disk_read_sec"), 2), fnum(g(st, "cached_read_sec"), 2)
+    for a, b, name in [("sort_merge_join_sec", "broadcast_join_sec", "BroadcastSpeedup"),
+                       ("to_pandas_arrow_off_sec", "to_pandas_arrow_on_sec", "ArrowSpeedup"),
+                       ("disk_read_sec", "cached_read_sec", "CacheSpeedup")]:
+        v[name] = fx(g(st, a) / g(st, b)) if g(st, a) and g(st, b) else None
+
+    # --- single node: pandas vs Spark local[*] (08) ---
     v["SnRowsM"] = fmil(g(sn, "rows"))
     v["SnFrameMiB"] = fnum(g(sn, "pandas_frame_mib"), 0)
     v["SnPeakMiB"] = fnum(g(sn, "peak_rss_mib"), 0)
@@ -268,6 +322,12 @@ def collect(out: Path):
     v["SnTotalSec"] = fnum(g(sn, "single_node_total_sec"), 1)
     v["SnRules"] = fint(g(sn, "rules_found"))
     v["SnOneHotGiB"] = fnum(g(sn, "one_hot_matrix_bool_gib"), 0)
+    v["SnLoadPyarrowSec"] = fnum(g(sn, "load_csv_pyarrow_sec"), 1)
+    v["SnSparkParallelism"] = fint(g(sn, "spark_local_parallelism"))
+    for c in g(sn, "comparison", default=[]):
+        name = "".join(p.capitalize() for p in c["operation"].split("_"))
+        v[f"SnPandas{name}Sec"] = fnum(c["pandas_sec"], 2)
+        v[f"SnSpark{name}Sec"] = fnum(c["spark_local_sec"], 2)
     return v
 
 
@@ -346,27 +406,69 @@ def tables(out: Path, v: dict):
                              fx(c.median_sec / p.median_sec)))
         t["tab_format"] = lines
 
-    bench = load_csv(out / "worker_benchmarks.csv")
-    if bench is None:
-        t["tab_bench"] = []
-    else:
+    bench = load_benchmarks(out)
+    t["tab_bench"], t["tab_bench_dataproc"] = [], []
+    if bench is not None:
         s = summarise_benchmarks(bench)
-        pm = lambda m, sd: f"{m:.1f} ± {sd:.1f}" if s["n_runs"].min() > 1 else f"{m:.1f}"  # noqa: E731
-        t["tab_bench"] = [row(fint(r.workers), fint(r.total_cores), pm(r.fpgrowth_mean, r.fpgrowth_std),
-                              pm(r.als_mean, r.als_std), pm(r.total_mean, r.total_std),
-                              fx(r.fpgrowth_speedup), fx(r.als_speedup), fx(r.total_speedup),
-                              "--" if pd.isna(r.total_karp_flatt) else fnum(r.fpgrowth_karp_flatt, 2),
-                              "--" if pd.isna(r.total_karp_flatt) else fnum(r.als_karp_flatt, 2))
-                          for r in s.itertuples()]
+        for env, key in [("standalone", "tab_bench"), ("dataproc", "tab_bench_dataproc")]:
+            e = s[s["env"] == env]
+            multi = len(e) and e["n_runs"].min() > 1
+            pm = lambda m, sd: f"{m:.1f} ± {sd:.1f}" if multi else f"{m:.1f}"  # noqa: E731
+            t[key] = [row(fint(r.workers), fint(r.total_cores), pm(r.fpgrowth_mean, r.fpgrowth_std),
+                          pm(r.als_mean, r.als_std), pm(r.total_mean, r.total_std),
+                          fx(r.fpgrowth_speedup), fx(r.als_speedup), fx(r.total_speedup),
+                          "--" if pd.isna(r.total_karp_flatt) else fnum(r.fpgrowth_karp_flatt, 2),
+                          "--" if pd.isna(r.total_karp_flatt) else fnum(r.als_karp_flatt, 2))
+                      for r in e.itertuples()]
 
-    stage = load_csv(out / "benchmark_stage_metrics.csv")
+    stage = load_stage_metrics(out)
     if stage is None:
         t["tab_stage"] = []
     else:
-        sm = stage[stage["group"].isin(["fpgrowth", "als"])].groupby(["group", "workers"]).mean(numeric_only=True)
-        t["tab_stage"] = [row(grp, fint(w), fnum(r.shuffle_read_mb, 0), fnum(r.fetch_wait_sec, 1),
+        sm = stage[stage["group"].isin(["fpgrowth", "als"])].groupby(["env", "group", "workers"]).mean(numeric_only=True)
+        t["tab_stage"] = [row(env, grp, fint(w), fnum(r.shuffle_read_mb, 0), fnum(r.fetch_wait_sec, 1),
                               fnum(r.gc_sec, 1), fnum(r.disk_spilled_mb, 0))
-                          for (grp, w), r in sm.iterrows()]
+                          for (env, grp, w), r in sm.iterrows()]
+
+    tun = load_csv(out / "als_tuning.csv")
+    als = load_json(out / "als_metrics.json")
+    t["tab_als_tuning"] = [] if tun is None else [
+        (row(*[_Raw(r"\textbf{" + tex_value(c) + "}") for c in cells])
+         if r.rank == g(als, "rank") and abs(r.reg_param - (g(als, "reg_param") or -1)) < 1e-9 else row(*cells))
+        for r in tun.itertuples()
+        for cells in [[fint(r.rank), fnum(r.reg_param, 2), fnum(r.validation_rmse, 4)]]]
+
+    res = load_csv(out / "als_results.csv")
+    t["tab_als_results"] = [] if res is None else [
+        row(r.source, r.model, fnum(r.rmse, 4), fnum(r.mae, 4)) for r in res.itertuples()]
+
+    rt = load_csv(out / "ranking_tuning.csv")
+    t["tab_ranking_tuning"] = [] if rt is None else [
+        row(fint(r.rank), fnum(r.alpha, 0), fnum(r.reg_param, 2), fnum(r.precisionAtK, 4), fnum(r.ndcgAtK, 4),
+            fnum(r.fit_eval_sec, 1))
+        for r in rt.itertuples()]
+
+    sp = load_csv(out / "spark_tuning.csv")
+    t["tab_spark_tuning"] = [] if sp is None else [
+        row(r.experiment.replace("_", " "), r.setting, f"{r.median_sec:.2f} ± {r.stdev_sec:.2f}")
+        for r in sp.itertuples()]
+
+    sn = load_csv(out / "single_node_vs_spark.csv")
+    t["tab_single_node"] = [] if sn is None else [
+        row(r.operation.replace("_", " "), fnum(r.pandas_sec, 2),
+            "--" if pd.isna(r.spark_local_sec) else fnum(r.spark_local_sec, 2))
+        for r in sn.itertuples()]
+
+    plans = []
+    for step, f in [("01", "etl_summary.json"), ("02", "fpgrowth_summary.json"), ("03", "als_metrics.json"),
+                    ("07", "ranking_metrics.json"), ("10", "spark_tuning.json")]:
+        for name, pf in (g(load_json(out / f), "plans", default={}) or {}).items():
+            if "shuffle_exchanges" not in pf:   # written by an older version of plan_facts
+                continue
+            plans.append(row(step, name.replace("_", " "), fint(pf["shuffle_exchanges"]),
+                             fint(pf["broadcast_hash_joins"] + pf["broadcast_nested_loop_joins"]),
+                             fint(pf["sort_merge_joins"]), "yes" if pf["partition_filters"] else "no"))
+    t["tab_plans"] = plans
     return t
 
 
@@ -375,19 +477,38 @@ def tables(out: Path, v: dict):
 # ----------------------------------------------------------------------
 # Column count of each table body, so the "not generated yet" row spans exactly the table
 TABLE_COLUMNS = {"tab_fp_exp": 5, "tab_rules": 5, "tab_holdout": 6, "tab_aisle": 4, "tab_recs": 4,
-                 "tab_ranking": 6, "tab_format": 7, "tab_bench": 10, "tab_stage": 6}
+                 "tab_ranking": 6, "tab_format": 7, "tab_bench": 10, "tab_bench_dataproc": 10, "tab_stage": 7,
+                 "tab_als_tuning": 3, "tab_als_results": 4, "tab_ranking_tuning": 6, "tab_spark_tuning": 3,
+                 "tab_single_node": 3, "tab_plans": 6}
+
+# capitalised names in the .tex files that are LaTeX commands, not pipeline values (only for the printout)
+LATEX_COMMANDS = {"MakeLowercase", "IEEEPARstart", "LaTeX", "TeX", "Huge", "Large", "LARGE", "Rightarrow", "Leftarrow"}
 
 PREAMBLE = r"""% AUTO-GENERATED by scripts/09_export_report_data.py - do not edit by hand.
 \providecommand{\missing}{\textbf{\textcolor{red}{??}}}
 """
 
 
-def write_generated(target: Path, v: dict, t: dict):
+def macros_used(tex_dirs) -> set:
+    """Capitalised macro names used in the .tex files (candidates for values that were never produced)."""
+    names = set()
+    for d in tex_dirs:
+        for tex in Path(d).glob("*.tex"):
+            names |= set(re.findall(r"\\([A-Z][A-Za-z]+)", tex.read_text(encoding="utf-8")))
+    return names
+
+
+def write_generated(target: Path, v: dict, t: dict, used: set = frozenset()):
     target.mkdir(parents=True, exist_ok=True)
     with open(target / "metrics.tex", "w", encoding="utf-8", newline="\n") as f:
         f.write(PREAMBLE)
         for k in sorted(v):
             f.write(f"\\newcommand{{\\{k}}}{{{tex_value(v[k])}}}\n")
+        # Values of an environment or step that has not run yet (e.g. Dataproc) are not in v at all.
+        # \providecommand defines them as ?? and leaves real LaTeX commands (\MakeLowercase, ...) alone.
+        f.write("% used in the .tex files but not produced by the pipeline yet\n")
+        for k in sorted(used - set(v)):
+            f.write(f"\\providecommand{{\\{k}}}{{\\missing{{}}}}\n")
     for name, lines in t.items():
         n_cols = TABLE_COLUMNS.get(name, 1)
         body = "\n".join(lines) if lines else (
@@ -406,14 +527,15 @@ def main():
 
     v = collect(out)
     t = tables(out, v)
+    used = macros_used([report_dir, pres_dir])
     for d in (report_dir, pres_dir):
-        write_generated(d / "generated", v, t)
+        write_generated(d / "generated", v, t, used)
         if (out / "figures").exists():
             (d / "figures").mkdir(parents=True, exist_ok=True)
             for fig in (out / "figures").glob("*.*"):
                 shutil.copy2(fig, d / "figures" / fig.name)
 
-    missing = sorted(k for k, val in v.items() if val is None)
+    missing = sorted({k for k, val in v.items() if val is None} | (used - set(v) - LATEX_COMMANDS))
     empty = sorted(k for k, lines in t.items() if not lines)
     print(f"Exported {len(v)} values and {len(t)} tables to {report_dir / 'generated'} and {pres_dir / 'generated'}")
     if missing:

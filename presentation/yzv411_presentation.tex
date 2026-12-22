@@ -97,10 +97,11 @@
 \end{frame}
 
 % ---------------------------------------------------------
-\begin{frame}{3. Spark Cluster}
+\begin{frame}{3. Where Spark Runs}
     \begin{itemize}
-        \item 1 Master (\texttt{7077}, UI \texttt{8080}) + 1, 2 or 4 Workers (2 cores, 2~GB each) on one 20-thread / 15~GB host.
-        \item Shared \texttt{/data} instead of HDFS; Docker Compose image (Spark + pandas) provided as an alternative.
+        \item \textbf{Standalone:} 1 Master (\texttt{7077}, UI \texttt{8080}) + 1, 2 or 4 Workers (2 cores, 2~GB each) on one host; Docker image as alternative.
+        \item \textbf{Dataproc:} the same scripts via \texttt{spark-submit} on YARN, data on \texttt{gs://}, idle cluster deletes itself.
+        \item One \texttt{settings.py} for every parameter; declared CSV schemas; bad rows counted, not silently lost.
     \end{itemize}
     \vspace{0.15cm}
     \begin{center}
@@ -160,18 +161,19 @@
 \end{frame}
 
 % ---------------------------------------------------------
-\begin{frame}{6. Explicit ALS: Error vs.\ Baseline}
+\begin{frame}{6. Explicit ALS: Tuning and Error vs.\ Baseline}
     \begin{columns}[T]
         \begin{column}{0.50\textwidth}
             \small
-            80/20 random split, \texttt{rank}=10, \texttt{maxIter}=10, \texttt{regParam}=0.1, trained in \AlsTrainSec{}~s.
+            80/20 random split. \texttt{TrainValidationSplit} on a \AlsTuneSampleFrac{} sample of train (\AlsTuneGridSize{} settings) $\rightarrow$ \texttt{rank}=\AlsBestRank, \texttt{regParam}=\AlsBestReg; refit on all of train.
             \vspace{0.2cm}
 
             \begin{tabular}{@{}lrr@{}}
                 \toprule
                 & \textbf{Instacart} & \textbf{Amazon} \\
                 \midrule
-                ALS RMSE & \RmseInstacart & \RmseAmazon \\
+                Tuned ALS RMSE & \RmseInstacart & \RmseAmazon \\
+                Default ALS RMSE & \RmseDefaultInstacart & \RmseDefaultAmazon \\
                 Mean baseline RMSE & \RmseBaseInstacart & \RmseBaseAmazon \\
                 Target std & \StdInstacart & \StdAmazon \\
                 Cold-start dropped & \ColdDropInstacart & \ColdDropAmazon \\
@@ -194,7 +196,7 @@
 % ---------------------------------------------------------
 \begin{frame}{7. Next-Basket Recommendation as Ranking}
     \small
-    Train on \texttt{prior} orders, predict each user's \textbf{last order} (\RankEvalUsers{} users, $K=\RankK$, Spark \texttt{RankingEvaluator}).
+    Tune on the last \texttt{prior} order (validation), then train on all \texttt{prior} orders and predict each user's \textbf{last order} once (\RankEvalUsers{} users, $K=\RankK$, Spark \texttt{RankingEvaluator}).
     \vspace{0.2cm}
     \begin{center}
         \scriptsize
@@ -210,7 +212,7 @@
     \footnotesize
     \begin{itemize}
         \item \textbf{Personal popularity} (a user's own top products) is the reference any collaborative model must beat, because most next-basket items are reorders.
-        \item Implicit ALS (\texttt{implicitPrefs=True}) models purchase counts as confidence, the standard approach for this kind of data.
+        \item Implicit ALS (\texttt{implicitPrefs=True}) models purchase counts as confidence; chosen by validation NDCG: rank \ImplicitBestRank, $\alpha$=\ImplicitBestAlpha, \texttt{regParam} \ImplicitBestReg{} (\ImplicitGridSize{} settings).
     \end{itemize}
 \end{frame}
 
@@ -231,11 +233,42 @@
         \end{tabular}
     \end{center}
     \footnotesize
-    Karp--Flatt $e_p$ rising with $p$ $\Rightarrow$ overhead grows with workers (not a fixed Amdahl fraction); event logs: FP-Growth fetch wait \FetchFpOne{}~s $\rightarrow$ \FetchFpFour{}~s, GC \GcFpOne{}~s $\rightarrow$ \GcFpFour{}~s (1 $\rightarrow$ 4 workers).
+    Karp--Flatt $e_p$ rising with $p$ $\Rightarrow$ overhead grows with workers (not a fixed Amdahl fraction); event logs: FP-Growth fetch wait \FetchFpOne{}~s $\rightarrow$ \FetchFpFour{}~s, GC \GcFpOne{}~s $\rightarrow$ \GcFpFour{}~s (1 $\rightarrow$ 4 workers). Dataproc (separate VMs): total speedup \DpSpeedupTotalTwo{} (2) and \DpSpeedupTotalFour{} (4 executors).
 \end{frame}
 
 % ---------------------------------------------------------
-\begin{frame}{9. Conclusion \& Future Work}
+\begin{frame}{9. Tuning Spark: Partitions, AQE, Joins, Arrow, Cache}
+    \begin{center}
+        \includegraphics[width=\textwidth]{figures/spark_tuning.png}
+    \end{center}
+    \footnotesize
+    \begin{itemize}
+        \item Basket \texttt{groupBy}: best \BestPartsBasket{} shuffle partitions (\BestPartsBasketSec{}~s) vs.\ default 200: \DefaultPartsBasketSec{}~s with AQE, \DefaultPartsBasketNoAqeSec{}~s without.
+        \item Broadcast instead of sort-merge join: \BroadcastSpeedup; Arrow \texttt{toPandas}: \ArrowSpeedup; cache vs.\ re-read: \CacheSpeedup.
+        \item Every claim checked in the plan: \texttt{explain("formatted")} shows \texttt{BroadcastHashJoin}, \texttt{Exchange} and \texttt{PartitionFilters}.
+    \end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------
+\begin{frame}{10. Do We Need Spark? pandas vs.\ Spark on One Machine}
+    \begin{columns}[T]
+        \begin{column}{0.58\textwidth}
+            \includegraphics[width=\textwidth]{figures/single_node_vs_spark.png}
+        \end{column}
+        \begin{column}{0.40\textwidth}
+            \footnotesize
+            \begin{itemize}
+                \item Same operations, same machine, same timing.
+                \item pandas load: \SnLoadSec{}~s (default parser), \SnLoadPyarrowSec{}~s (pyarrow engine).
+                \item Pair rules: pandas \SnPandasPairRulesSec{}~s vs.\ Spark \texttt{local[\SnSparkParallelism]} \SnSparkPairRulesSec{}~s.
+                \item Spark pays scheduling/JVM overhead on small data; it wins when data or search space outgrow one machine.
+            \end{itemize}
+        \end{column}
+    \end{columns}
+\end{frame}
+
+% ---------------------------------------------------------
+\begin{frame}{11. Conclusion \& Future Work}
     \begin{columns}[T]
         \begin{column}{0.54\textwidth}
             \textbf{Findings}
@@ -245,15 +278,15 @@
                 \item FP-Growth rules interpretable and checked on unseen baskets.
                 \item ALS judged against baselines; ranking metrics on a temporal split.
                 \item Single host: total speedup \SpeedupTotalTwo{} (2W) and \SpeedupTotalFour{} (4W).
+                \item Hyperparameters chosen on validation data; Spark settings measured; models saved.
             \end{itemize}
         \end{column}
         \begin{column}{0.42\textwidth}
             \begin{block}{Next Steps}
                 \begin{itemize}
-                    \item Multi-machine cluster + weak-scaling study.
-                    \item Tune shuffle partitions, broadcast joins, AQE.
-                    \item Implicit ALS hyperparameter search.
-                    \item Hybrid: basket rules + ALS scores.
+                    \item Weak-scaling study on Dataproc.
+                    \item Hybrid: basket rules re-rank ALS candidates.
+                    \item Incremental updates with Structured Streaming.
                 \end{itemize}
             \end{block}
         \end{column}

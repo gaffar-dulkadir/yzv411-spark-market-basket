@@ -2,9 +2,9 @@
 Step 6: Build a clean, modern 16:9 PowerPoint presentation (.pptx) with python-pptx.
 
 Every number is read from presentation/generated/metrics.json and outputs/*.csv
-(written by 09_export_report_data.py) instead of being typed by hand, which had
-already let the slides drift from the measured results (review finding Ö10).
-Values that do not exist yet are shown as "??".
+(written by 09_export_report_data.py) instead of being typed by hand, so the
+slides cannot drift from the measured results. Values that do not exist yet are
+shown as "??".
 
 Run order: 05_plot_results.py -> 09_export_report_data.py -> 06_build_pptx.py
 """
@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from bench_stats import summarise_benchmarks
+from bench_stats import load_benchmarks, summarise_benchmarks
 
 from pptx import Presentation
 from pptx.dml.color import RGBColor
@@ -31,6 +31,7 @@ MUTED = RGBColor(95, 105, 120)
 LIGHT_BG = RGBColor(244, 247, 251)
 WHITE = RGBColor(255, 255, 255)
 BORDER = RGBColor(215, 223, 234)
+TOTAL_PAGES = 12
 
 
 def add_header(slide, title_text, subtitle_text=""):
@@ -61,7 +62,7 @@ def add_header(slide, title_text, subtitle_text=""):
         p2.font.color.rgb = RGBColor(210, 224, 245)
 
 
-def add_footer(slide, page_num, total_pages=10):
+def add_footer(slide, page_num, total_pages=TOTAL_PAGES):
     tb = slide.shapes.add_textbox(Inches(0.55), Inches(7.1), Inches(12.2), Inches(0.3))
     tf = tb.text_frame
     p = tf.paragraphs[0]
@@ -248,10 +249,10 @@ def main():
     # Slide 4: Cluster
     # ------------------------------------------------------------------
     s4 = prs.slides.add_slide(blank)
-    add_header(s4, "3. Distributed Spark Cluster", "1 Master + 1 / 2 / 4 Workers (2 cores, 2 GB each) on one host")
+    add_header(s4, "3. Where Spark Runs", "One settings module, three run modes: standalone, local[*], Dataproc")
     add_bullets(s4, Inches(0.6), Inches(1.3), Inches(12.1), Inches(1.15), "", [
-        "Spark Standalone: Master (7077, UI 8080) + 1, 2 or 4 Workers; shared /data instead of HDFS.",
-        "Docker Compose image (Spark + pandas) provided as an alternative deployment.",
+        "Standalone: Master (7077, UI 8080) + 1 / 2 / 4 Workers (2 cores, 2 GB) on one host; Docker image as alternative.",
+        "Dataproc: same scripts via spark-submit on YARN, data and outputs on GCS, cluster auto-deletes after 2 h idle.",
     ], font_size=13)
     pic(s4, "spark_ui.jpg", Inches(0.85), Inches(2.45), width=Inches(11.6))
     add_footer(s4, 4)
@@ -298,9 +299,12 @@ def main():
     # Slide 7: Explicit ALS
     # ------------------------------------------------------------------
     s7 = prs.slides.add_slide(blank)
-    add_header(s7, "6. Explicit ALS: Error vs. Baseline", "80/20 random split, rank=10, maxIter=10, regParam=0.1")
+    add_header(s7, "6. Explicit ALS: Tuning and Error vs. Baseline",
+               f"TrainValidationSplit on a {m('AlsTuneSampleFrac')} sample ({m('AlsTuneGridSize')} settings) -> "
+               f"rank={m('AlsBestRank')}, regParam={m('AlsBestReg')}, maxIter={m('AlsMaxIter')}")
     add_table(s7, Inches(0.55), Inches(1.45), Inches(6.0), Inches(2.6), ["", "Instacart", "Amazon"], [
-        ["ALS RMSE", m("RmseInstacart"), m("RmseAmazon")],
+        ["Tuned ALS RMSE", m("RmseInstacart"), m("RmseAmazon")],
+        [f"Default ALS (rank {m('AlsDefaultRank')}) RMSE", m("RmseDefaultInstacart"), m("RmseDefaultAmazon")],
         ["Mean baseline RMSE", m("RmseBaseInstacart"), m("RmseBaseAmazon")],
         ["Target std", m("StdInstacart"), m("StdAmazon")],
         ["Cold-start dropped", m("ColdDropInstacart"), m("ColdDropAmazon")],
@@ -323,7 +327,7 @@ def main():
     # ------------------------------------------------------------------
     s8 = prs.slides.add_slide(blank)
     add_header(s8, "7. Next-Basket Recommendation as Ranking",
-               f"Train on prior orders, predict each user's last order ({m('RankEvalUsers')} users, K={m('RankK')})")
+               f"Tune on the last prior order, test on the final order ({m('RankEvalUsers')} users, K={m('RankK')})")
     rk = read_csv(out_dir / "ranking_metrics.csv")
     rk_rows = [] if rk is None else [[r["model"], f"{r['precisionAtK']:.4f}", f"{r['recallAtK']:.4f}",
                                       f"{r['ndcgAtK']:.4f}", f"{r['meanAveragePrecisionAtK']:.4f}"]
@@ -334,6 +338,8 @@ def main():
     add_bullets(s8, Inches(0.6), Inches(4.7), Inches(12.0), Inches(2.0), "Why this matters", [
         "RMSE measures rating error; recommendation quality is about ranking the right products first.",
         "Personal popularity (a user's own top products) is the bar to beat: most next-basket items are reorders.",
+        f"Implicit ALS chosen on validation NDCG: rank={m('ImplicitBestRank')}, alpha={m('ImplicitBestAlpha')}, "
+        f"regParam={m('ImplicitBestReg')} ({m('ImplicitGridSize')} settings); the test order is used once.",
     ], font_size=13)
     add_footer(s8, 8)
 
@@ -343,8 +349,9 @@ def main():
     s9 = prs.slides.add_slide(blank)
     add_header(s9, "8. Scaling: 1 vs. 2 vs. 4 Workers", f"Mean of {m('BenchRuns')} runs per worker count, shuffled order")
     pic(s9, "speedup_benchmark.png", Inches(2.05), Inches(1.22), height=Inches(3.6))
-    bench = read_csv(out_dir / "worker_benchmarks.csv")
-    bench_rows = [] if bench is None else [
+    bench = load_benchmarks(out_dir)
+    bench = None if bench is None else bench[bench["env"] == "standalone"]
+    bench_rows = [] if bench is None or bench.empty else [
         [str(int(r.workers)), str(int(r.total_cores)), f"{r.fpgrowth_mean:.1f}", f"{r.als_mean:.1f}",
          f"{r.total_mean:.1f}", f"{r.total_speedup:.2f}x",
          "—" if pd.isna(r.fpgrowth_karp_flatt) else f"{r.fpgrowth_karp_flatt:.2f}"]
@@ -356,27 +363,60 @@ def main():
         f"Total speedup {m('SpeedupTotalTwo')} (2W) and {m('SpeedupTotalFour')} (4W); ALS {m('SpeedupAlsFour')} at 4W.",
         f"FP-Growth Karp-Flatt e_p (2W -> 4W): {m('KfFpTwo')} -> {m('KfFpFour')} (rising = growing overhead).",
         f"Event logs (FP, 1->4W): fetch wait {m('FetchFpOne')} s -> {m('FetchFpFour')} s, GC {m('GcFpOne')} s -> {m('GcFpFour')} s.",
+        f"Dataproc (separate VMs): total speedup {m('DpSpeedupTotalTwo')} (2W), {m('DpSpeedupTotalFour')} (4W).",
     ], font_size=11)
     add_footer(s9, 9)
 
     # ------------------------------------------------------------------
-    # Slide 10: Conclusion
+    # Slide 10: Tuning Spark itself
     # ------------------------------------------------------------------
     s10 = prs.slides.add_slide(blank)
-    add_header(s10, "9. Conclusion & Future Work", "What we measured and what comes next")
-    add_bullets(s10, Inches(0.65), Inches(1.5), Inches(6.0), Inches(4.8), "Findings", [
+    add_header(s10, "9. Tuning Spark: Partitions, AQE, Joins, Arrow, Cache",
+               f"Median of {m('TuneRepeats')} warmed-up runs on {m('TuneCores')} cores; plans saved with explain()")
+    pic(s10, "spark_tuning.png", Inches(0.45), Inches(1.3), width=Inches(12.4))
+    add_bullets(s10, Inches(0.6), Inches(5.15), Inches(12.1), Inches(1.8), "", [
+        f"Basket groupBy: best {m('BestPartsBasket')} shuffle partitions (AQE {m('BestPartsBasketAqe')}) "
+        f"{m('BestPartsBasketSec')} s vs. default 200: {m('DefaultPartsBasketSec')} s (AQE on), {m('DefaultPartsBasketNoAqeSec')} s (off).",
+        f"Broadcasting the product table instead of sort-merge: {m('BroadcastSpeedup')}; "
+        f"Arrow for toPandas ({m('ToPandasRows')} rows): {m('ArrowSpeedup')}; cache vs. re-reading Parquet: {m('CacheSpeedup')}.",
+    ], font_size=12)
+    add_footer(s10, 10)
+
+    # ------------------------------------------------------------------
+    # Slide 11: Single machine vs Spark
+    # ------------------------------------------------------------------
+    s11 = prs.slides.add_slide(blank)
+    add_header(s11, "10. Do We Need Spark? pandas vs. Spark on One Machine",
+               "Same operations, same machine, same timing method")
+    pic(s11, "single_node_vs_spark.png", Inches(0.45), Inches(1.4), width=Inches(7.4))
+    add_bullets(s11, Inches(8.1), Inches(1.45), Inches(4.8), Inches(5.3), "Reading the result", [
+        f"{m('SnRowsM')} order lines fit in pandas ({m('SnFrameMiB')} MiB); load {m('SnLoadSec')} s, "
+        f"{m('SnLoadPyarrowSec')} s with the pyarrow engine.",
+        f"Pair rules: pandas {m('SnPandasPairRulesSec')} s vs. Spark local[{m('SnSparkParallelism')}] {m('SnSparkPairRulesSec')} s.",
+        f"A one-hot basket matrix (mlxtend input) would need ~{m('SnOneHotGiB')} GiB.",
+        "Spark pays scheduling and JVM overhead on small data and wins when data or the search space outgrow one machine.",
+    ], font_size=13)
+    add_footer(s11, 11)
+
+    # ------------------------------------------------------------------
+    # Slide 10: Conclusion
+    # ------------------------------------------------------------------
+    s12 = prs.slides.add_slide(blank)
+    add_header(s12, "11. Conclusion & Future Work", "What we measured and what comes next")
+    add_bullets(s12, Inches(0.65), Inches(1.5), Inches(6.0), Inches(4.8), "Findings", [
         f"Parquet: {m('FmtCompression')} smaller, {m('FmtAggSpeedup')} faster (like-for-like).",
         f"Hash partitions balanced (max/min {m('HashSkew')}); key skew measured.",
         "FP-Growth rules interpretable and checked on unseen baskets.",
         "ALS judged against baselines and with ranking metrics on a temporal split.",
         f"Single host: total speedup {m('SpeedupTotalTwo')} (2W), {m('SpeedupTotalFour')} (4W).",
+        "Hyperparameters chosen on validation data, Spark settings measured, models saved for reuse.",
     ], font_size=14)
-    add_bullets(s10, Inches(7.0), Inches(1.5), Inches(5.7), Inches(3.2), "Next steps", [
-        "Multi-machine cluster + weak-scaling study.",
-        "Tune shuffle partitions, broadcast joins, AQE.",
-        "Implicit ALS hyperparameter search; hybrid rules + ALS.",
+    add_bullets(s12, Inches(7.0), Inches(1.5), Inches(5.7), Inches(3.2), "Next steps", [
+        "Weak-scaling study (data grows with workers) on Dataproc.",
+        "Hybrid recommender: FP-Growth rules re-rank ALS candidates.",
+        "Incremental updates with Structured Streaming.",
     ], font_size=14)
-    qa_box = s10.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(7.0), Inches(4.85), Inches(5.7), Inches(1.65))
+    qa_box = s12.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(7.0), Inches(4.85), Inches(5.7), Inches(1.65))
     qa_box.fill.solid()
     qa_box.fill.fore_color.rgb = NAVY
     qa_box.line.fill.background()
@@ -387,7 +427,7 @@ def main():
     p2 = tf.add_paragraph()
     p2.text, p2.font.size, p2.font.color.rgb = "Azizagha Majidov  •  Gaffar Dulkadir  •  Hüseyin Korkut", Pt(12), RGBColor(200, 220, 245)
     p2.alignment = PP_ALIGN.CENTER
-    add_footer(s10, 10)
+    add_footer(s12, 12)
 
     prs.save(out_path)
     print(f"Presentation saved to: {out_path} ({out_path.stat().st_size / 1024:.1f} KB)")

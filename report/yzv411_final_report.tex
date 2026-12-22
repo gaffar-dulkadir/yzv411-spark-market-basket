@@ -36,7 +36,7 @@
 \maketitle
 
 \begin{abstract}
-We design and evaluate an end-to-end market basket analysis and product recommendation pipeline on Apache Spark (PySpark) and Spark MLlib, and we measure where distribution helps and where it does not. We combine the Instacart Market Basket Analysis dataset (\InstacartOrders{} orders, \OrderProductRows{} order-product rows) with the Amazon Grocery \& Gourmet Food ratings (\AmazonRows{} ratings), \RawCsvMiB{}~MiB (\RawCsvGiB{}~GiB) of raw CSV. In a like-for-like comparison (same rows, columns and query, \BenchRepeats{} warmed-up repetitions), Snappy-compressed Parquet is \FmtCompression{} smaller and answers aggregate queries \FmtAggSpeedup{} faster than CSV. FP-Growth on \TotalBaskets{} baskets yields rules such as \textit{\FirstRuleAnte{}}~$\rightarrow$~\textit{\FirstRuleCons{}} (lift \FirstRuleLift{}); re-mining on past orders and testing on each user's last order shows how well these rules generalise. Explicit ALS on \UnifiedRows{} unified interactions reaches an RMSE of \RmseInstacart{} on Instacart and \RmseAmazon{} on Amazon, which we compare against a mean-rating baseline (\RmseBaseInstacart{} and \RmseBaseAmazon{}). Because RMSE does not measure recommendation quality, we additionally evaluate next-basket recommendation with ranking metrics (NDCG@\RankK{}: implicit ALS \NdcgImplicitAls{}, personal popularity \NdcgPersonalPop{}). Repeated scaling runs on 1, 2 and 4 workers of a single host give total speedups of \SpeedupTotalTwo{} and \SpeedupTotalFour{}; we analyse the loss of efficiency with the Karp--Flatt metric and stage-level shuffle and GC statistics from Spark event logs.
+We design and evaluate an end-to-end market basket analysis and product recommendation pipeline on Apache Spark (PySpark) and Spark MLlib, and we measure where distribution helps and where it does not. We combine the Instacart Market Basket Analysis dataset (\InstacartOrders{} orders, \OrderProductRows{} order-product rows) with the Amazon Grocery \& Gourmet Food ratings (\AmazonRows{} ratings), \RawCsvMiB{}~MiB (\RawCsvGiB{}~GiB) of raw CSV. In a like-for-like comparison (same rows, columns and query, \BenchRepeats{} warmed-up repetitions), Snappy-compressed Parquet is \FmtCompression{} smaller and answers aggregate queries \FmtAggSpeedup{} faster than CSV. FP-Growth on \TotalBaskets{} baskets yields rules such as \textit{\FirstRuleAnte{}}~$\rightarrow$~\textit{\FirstRuleCons{}} (lift \FirstRuleLift{}); re-mining on past orders and testing on each user's last order shows how well these rules generalise. Explicit ALS on \UnifiedRows{} unified interactions, tuned with \texttt{TrainValidationSplit} on a sample of the training data (rank \AlsBestRank, \texttt{regParam} \AlsBestReg), reaches an RMSE of \RmseInstacart{} on Instacart and \RmseAmazon{} on Amazon, which we compare against a mean-rating baseline (\RmseBaseInstacart{} and \RmseBaseAmazon{}). Because RMSE does not measure recommendation quality, we additionally evaluate next-basket recommendation with ranking metrics (NDCG@\RankK{}: implicit ALS \NdcgImplicitAls{}, personal popularity \NdcgPersonalPop{}); implicit ALS is selected on a separate validation order so that the test order is used only once. We also tune Spark itself: shuffle partitions with and without Adaptive Query Execution, broadcast versus sort-merge joins (verified in the physical plans), Arrow for \texttt{toPandas}, and caching. Repeated scaling runs on 1, 2 and 4 workers of a single host give total speedups of \SpeedupTotalTwo{} and \SpeedupTotalFour{}; we analyse the loss of efficiency with the Karp--Flatt metric and stage-level shuffle and GC statistics from Spark event logs.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -50,10 +50,11 @@ The goal of this project is to build both on a horizontally scalable engine and 
 
 Our contributions are:
 \begin{itemize}
-    \item A reproducible Spark Standalone cluster (1, 2 or 4 workers) with a Docker Compose alternative, and an ETL pipeline that unifies Instacart and Amazon data into a common interaction schema.
+    \item One code base that runs on a local Spark Standalone cluster (1, 2 or 4 workers), in \texttt{local[*]} mode, in Docker, or on Google Cloud Dataproc, with all parameters in a single settings module, and an ETL pipeline with declared schemas and data-quality counts that unifies Instacart and Amazon data into a common interaction schema.
     \item A like-for-like CSV vs.\ Parquet benchmark and a direct measurement of hash-partition balance and key-level skew.
     \item FP-Growth with a parameter sweep, holdout validation of the mined rules and aisle-level rules.
-    \item Explicit ALS evaluated against a baseline, and a ranking-based next-basket evaluation of implicit ALS against popularity baselines.
+    \item Explicit ALS tuned on validation data and evaluated against a baseline, and a ranking-based next-basket evaluation of implicit ALS, tuned on a temporal validation split, against popularity baselines. All final models are saved and can be reloaded.
+    \item Measured Spark configuration choices (shuffle partitions, AQE, join strategy, Arrow, caching) with the corresponding physical plans, and a same-operation comparison of pandas and Spark on one machine.
     \item Repeated scaling experiments analysed with speedup, efficiency, the Karp--Flatt metric~\cite{karp1990} and Spark event-log shuffle statistics.
 \end{itemize}
 
@@ -102,9 +103,12 @@ The two sources share no users or items, so a cross-platform \texttt{JOIN} is me
     \item \textbf{Union.} Both tables are merged with \texttt{unionByName} and hash-partitioned with \texttt{repartition(\NumHashPartitions, "user\_id")}.
 \end{itemize}
 
+\subsection{Ingestion: Declared Schemas and Bad Records}
+All CSV files are read with declared DDL schemas instead of \texttt{inferSchema}, which costs an extra pass over the data (\InferSchemaSec{}~s vs.\ \DeclaredSchemaSec{}~s on \texttt{orders.csv}) and may guess types wrongly. Rows that do not match the schema are handled in \texttt{\CsvMode} mode: unparsable fields become \texttt{NULL}, and rows with a null key are counted and dropped (Amazon: \AmazonNullKeyRows{} rows with a null key, \AmazonRatingOutOfRange{} ratings outside 1--5; Instacart order lines: \OrderProductsNullKeyRows). These counts are written to the ETL summary so that data loss is visible rather than silent. A deterministic user sample (\texttt{SAMPLE\_FRACTION}, currently \SampleFraction) allows the whole pipeline to be run on a fraction of the users before the full run.
+
 \section{System Architecture, Storage and Partitioning}
 \subsection{Cluster Setup}
-Instead of a full HDFS deployment on one workstation, all nodes share a local \texttt{/data} directory. All experiments ran on a 20-thread, 15~GB Linux workstation hosting a Spark 3.5.5 Standalone cluster: 1 master plus 1, 2 or 4 worker JVMs with 2 cores and 2~GB each (\texttt{spark.executor.memory=1800m}, \texttt{spark.driver.memory=3g}). A Docker Compose definition with a custom image (Spark plus pandas) is provided as an alternative deployment. The reported numbers come from the Standalone cluster.
+Instead of a full HDFS deployment on one workstation, all nodes share a local \texttt{/data} directory. All experiments ran on a 20-thread, 15~GB Linux workstation hosting a Spark 3.5.5 Standalone cluster: 1 master plus 1, 2 or 4 worker JVMs with 2 cores and 2~GB each (\texttt{spark.executor.memory=1800m}, \texttt{spark.driver.memory=3g}). A Docker Compose definition with a custom image (Spark, pandas and pyarrow, with an import check at build time) is provided as an alternative deployment. Every script reads its parameters from one settings module and supports three run modes: \texttt{standalone} (this cluster), \texttt{local} (\texttt{local[*]}, used by a synthetic end-to-end smoke test) and \texttt{dataproc}, where the same scripts are submitted to a Google Cloud Dataproc cluster on YARN and read and write \texttt{gs://} paths (Section~\ref{sec:dataproc}). Unless stated otherwise, the reported numbers come from the Standalone cluster.
 
 \begin{figure}[!t]
 \centering
@@ -141,7 +145,7 @@ The \emph{pipeline-level} footprint is a different quantity. It shrinks from \Ra
 \subsection{Partition Balance and Key Skew}
 We measure the balance of \texttt{repartition(\NumHashPartitions, "user\_id")} directly on the repartitioned data \emph{before} writing it (Fig.~\ref{fig:partition_balance}). The max/min row ratio across the \NumHashPartitions{} hash partitions is \textbf{\HashSkew}. This measurement must be taken before writing: once the data is read back, Spark re-splits Parquet input by bytes and core count (\NumReadSplits{} read splits, max/min \ReadSplitSkew), and that ratio is balanced by construction whatever the hash quality. Hashing balances keys, not rows. The heaviest 1\% of users hold \TopOnePctShare{} of all rows (largest single user: \MaxRowsUser{} rows), and this is the residual skew to watch.
 
-The on-disk partitioning is not preserved as metadata by a plain \texttt{write.parquet}. FP-Growth groups by \texttt{order\_id} and ALS builds its own user/item blocks, so both re-shuffle anyway. The \texttt{user\_id} layout therefore balances the write tasks but gives the downstream algorithms no measurable benefit. Persisting it would require bucketing (\texttt{bucketBy}) with a metastore.
+The in-memory \texttt{user\_id} layout is not preserved as metadata by \texttt{write.parquet}. FP-Growth groups by \texttt{order\_id} and ALS builds its own user/item blocks, so both re-shuffle anyway; the hash layout balances the write tasks only. What \emph{is} useful on disk is partitioning by the columns that later steps filter on: order lines are written with \texttt{partitionBy("eval\_set")} and the unified table with \texttt{partitionBy("source")}. A filter such as \texttt{eval\_set = 'prior'} then appears as a \texttt{PartitionFilters} entry in the physical plan and whole folders are skipped (Table~\ref{tab:plans}).
 
 \begin{figure}[!t]
 \centering
@@ -233,7 +237,22 @@ Mining on aisles instead of products (\texttt{minSupport}=\AisleMinSup, \texttt{
 
 \section{Collaborative Filtering (ALS)}
 \subsection{Explicit ALS and Rating Error}
-Explicit ALS~\cite{zhou2008als} (\texttt{rank}=10, \texttt{maxIter}=10, \texttt{regParam}=0.1, non-negative, \texttt{coldStartStrategy="drop"}) is trained on a random 80\% of the unified interactions (\AlsTrainRows{} rows) in \AlsTrainSec{}~s and evaluated on the remaining 20\% (\AlsEvalRows{} non-cold-start rows evaluated in \AlsEvalSec{}~s).
+Explicit ALS~\cite{zhou2008als} (non-negative, \texttt{maxIter}=\AlsMaxIter, \texttt{coldStartStrategy="drop"}) is trained on a random 80\% of the unified interactions (\AlsTrainRows{} rows) and evaluated on the remaining 20\% (\AlsEvalRows{} non-cold-start rows). Rating prediction has no natural time order across the two sources, so this split is random and is labelled as such; the temporal evaluation is the ranking task in Section~\ref{sec:ranking}.
+
+\textbf{Tuning.} Following the ``sample first, then fit on all data'' practice, \texttt{rank} and \texttt{regParam} are chosen with \texttt{TrainValidationSplit} (80/20 inside the training data) on a \AlsTuneSampleFrac{} sample of the training rows (\AlsTuneSampleRows{} rows, \AlsTuneGridSize{} settings, \AlsTuneSec{}~s; Table~\ref{tab:als_tuning}). The selected setting (rank \AlsBestRank, \texttt{regParam} \AlsBestReg, validation RMSE \AlsBestValRmse) is refitted on the full training data in \AlsTrainSec{}~s and saved; the test rows are used only for the final comparison with the untuned default (rank \AlsDefaultRank, \texttt{regParam} \AlsDefaultReg) and the baseline. ALS checkpoints its factor lineage to a checkpoint directory so that long iterations do not build an unbounded lineage.
+
+\begin{table}[!t]
+\centering
+\caption{Explicit ALS Grid (Validation RMSE on a Training Sample; Selected in Bold)}
+\label{tab:als_tuning}
+\begin{tabular}{@{}rrr@{}}
+\toprule
+\textbf{rank} & \textbf{regParam} & \textbf{Validation RMSE} \\
+\midrule
+\input{generated/tab_als_tuning}
+\bottomrule
+\end{tabular}
+\end{table}
 
 RMSE is only meaningful relative to a reference. We therefore report a baseline that predicts the per-source training mean, evaluated on the same rows, together with the standard deviation of the target (Table~\ref{tab:als_metrics}). Two caveats apply. The Instacart target is a narrow, discrete transform of the purchase count (std \StdInstacart), so a low Instacart RMSE partly reflects the target and not only the model. On Amazon, cold-start filtering removes \ColdDropAmazon{} of the test rows (Instacart: \ColdDropInstacart), mostly users with a single rating, so the evaluated subset is easier than the full population.
 
@@ -245,7 +264,8 @@ RMSE is only meaningful relative to a reference. We therefore report a baseline 
 \toprule
  & \textbf{Overall} & \textbf{Instacart} & \textbf{Amazon} \\
 \midrule
-ALS RMSE & \RmseOverall & \RmseInstacart & \RmseAmazon \\
+Tuned ALS RMSE & \RmseOverall & \RmseInstacart & \RmseAmazon \\
+Default ALS RMSE & \RmseDefaultOverall & \RmseDefaultInstacart & \RmseDefaultAmazon \\
 Baseline RMSE & \RmseBaseOverall & \RmseBaseInstacart & \RmseBaseAmazon \\
 RMSE gain over baseline (\%) & -- & \RmseGainInstacart & \RmseGainAmazon \\
 Target std & -- & \StdInstacart & \StdAmazon \\
@@ -275,7 +295,7 @@ We score all unseen Instacart products for \CovUsers{} random users and take eac
 
 \subsection{Next-Basket Recommendation as a Ranking Task}
 \label{sec:ranking}
-Recommendation quality is a ranking question: does the model put the products a user will actually buy at the top? We use Instacart's own temporal split. Models are trained on \texttt{prior} purchase counts and, for \RankEvalUsers{} random users, rank products for the user's last (\texttt{train}) order. We report Precision, Recall, NDCG and MAP at $K=\RankK$ with Spark's \texttt{RankingEvaluator} (Table~\ref{tab:ranking}). We compare implicit-feedback ALS~\cite{hu2008implicit} (\texttt{implicitPrefs=True} on raw purchase counts) with the explicit configuration above and with two baselines. \emph{Global popularity} recommends the best-sellers to everyone. \emph{Personal popularity} recommends each user's own most-purchased products, which is a strong reference because most products in a next basket are reorders. Previously bought products are deliberately \emph{not} excluded here.
+Recommendation quality is a ranking question: does the model put the products a user will actually buy at the top? We use Instacart's own temporal split and add a validation step in time. For tuning, models are trained on all \texttt{prior} orders except each user's last one, which serves as the validation basket; implicit ALS is selected by validation NDCG over a grid of \texttt{rank}, \texttt{alpha} and \texttt{regParam} (\ImplicitGridSize{} settings, Table~\ref{tab:ranking_tuning}; chosen: rank \ImplicitBestRank, $\alpha$=\ImplicitBestAlpha, \texttt{regParam} \ImplicitBestReg). The final models are then trained on all \texttt{prior} orders and, for \RankEvalUsers{} random users, rank products for the user's last (\texttt{train}) order, which is used only once. We report Precision, Recall, NDCG and MAP at $K=\RankK$ with Spark's \texttt{RankingEvaluator} (Table~\ref{tab:ranking}). We compare implicit-feedback ALS~\cite{hu2008implicit} (\texttt{implicitPrefs=True} on raw purchase counts) with the explicit configuration above and with two baselines. \emph{Global popularity} recommends the best-sellers to everyone. \emph{Personal popularity} recommends each user's own most-purchased products, which is a strong reference because most products in a next basket are reorders. Previously bought products are deliberately \emph{not} excluded here.
 
 \begin{table}[!t]
 \centering
@@ -287,6 +307,20 @@ Recommendation quality is a ranking question: does the model put the products a 
 \textbf{Model} & \textbf{P@K} & \textbf{R@K} & \textbf{NDCG@K} & \textbf{MAP@K} & \textbf{Items} \\
 \midrule
 \input{generated/tab_ranking}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[!t]
+\centering
+\caption{Implicit ALS Grid on the Validation Order (K=\RankK)}
+\label{tab:ranking_tuning}
+\scriptsize
+\begin{tabular}{@{}rrrrrr@{}}
+\toprule
+\textbf{rank} & $\boldsymbol{\alpha}$ & \textbf{regParam} & \textbf{P@K} & \textbf{NDCG@K} & \textbf{Time (s)} \\
+\midrule
+\input{generated/tab_ranking_tuning}
 \bottomrule
 \end{tabular}
 \end{table}
@@ -320,30 +354,114 @@ Under Amdahl's law~\cite{amdahl1967} $e_p$ is constant. If $e_p$ grows with $p$,
 \end{figure}
 
 \subsection{Results}
-From 1 to 2 workers the total time drops to \TotalTwo{}~s (speedup \SpeedupTotalTwo, efficiency \EffTotalTwo). At 4 workers the stages diverge. ALS, which is compute-bound and works on independent user/item blocks, reaches \SpeedupAlsFour{}. FP-Growth reaches only \SpeedupFpFour{}, so the total speedup is \SpeedupTotalFour{}. The Karp--Flatt fraction of FP-Growth moves from \KfFpTwo{} at 2 workers to \KfFpFour{} at 4 (ALS: \KfAlsTwo{} to \KfAlsFour). The event logs (Table~\ref{tab:stage}) show the corresponding change in shuffle fetch wait and GC time. All workers share one host's disk, memory bandwidth and loopback network, and four 2~GB workers plus a 3~GB driver use 11 of the 15~GB of RAM. Whether separate machines would scale further is a hypothesis we have not tested.
+From 1 to 2 workers the total time drops to \TotalTwo{}~s (speedup \SpeedupTotalTwo, efficiency \EffTotalTwo). At 4 workers the stages diverge. ALS, which is compute-bound and works on independent user/item blocks, reaches \SpeedupAlsFour{}. FP-Growth reaches only \SpeedupFpFour{}, so the total speedup is \SpeedupTotalFour{}. The Karp--Flatt fraction of FP-Growth moves from \KfFpTwo{} at 2 workers to \KfFpFour{} at 4 (ALS: \KfAlsTwo{} to \KfAlsFour). The event logs (Table~\ref{tab:stage}) show the corresponding change in shuffle fetch wait and GC time. All workers share one host's disk, memory bandwidth and loopback network, and four 2~GB workers plus a 3~GB driver use 11 of the 15~GB of RAM. Section~\ref{sec:dataproc} repeats the benchmark on separate machines.
 
 \begin{table}[!t]
 \centering
 \caption{Per-Stage Event-Log Metrics (Mean over Runs)}
 \label{tab:stage}
 \scriptsize
-\begin{tabular}{@{}lrrrrr@{}}
+\begin{tabular}{@{}llrrrrr@{}}
 \toprule
-\textbf{Stage} & \textbf{Workers} & \textbf{Shuffle (MB)} & \textbf{Fetch wait (s)} & \textbf{GC (s)} & \textbf{Spill (MB)} \\
+\textbf{Env.} & \textbf{Stage} & \textbf{Workers} & \textbf{Shuffle (MB)} & \textbf{Fetch wait (s)} & \textbf{GC (s)} & \textbf{Spill (MB)} \\
 \midrule
 \input{generated/tab_stage}
 \bottomrule
 \end{tabular}
 \end{table}
 
-\section{Single-Node Baseline}
+\subsection{Separate Machines: Google Cloud Dataproc}
+\label{sec:dataproc}
+The single-host results cannot separate parallel overhead from contention for one machine's disk, memory bandwidth and network. We therefore run the same benchmark script on a Dataproc cluster (one master and four \texttt{e2-standard-4} workers, data on Cloud Storage), fixing the number of executors to 1, 2 and 4 with dynamic allocation disabled, one executor per worker VM. The cluster is created with an idle timeout so that it deletes itself. Table~\ref{tab:benchmarks_dp} reports the same quantities as Table~\ref{tab:benchmarks}; the total speedup is \DpSpeedupTotalTwo{} at 2 and \DpSpeedupTotalFour{} at 4 executors.
+
+\begin{table*}[!t]
+\centering
+\caption{Scaling Benchmark on Dataproc (Separate Worker VMs)}
+\label{tab:benchmarks_dp}
+\begin{tabular}{@{}rrrrrrrrrr@{}}
+\toprule
+\textbf{Executors} & \textbf{Cores} & \textbf{FP-Growth (s)} & \textbf{ALS (s)} & \textbf{Total (s)} & \textbf{FP $S_p$} & \textbf{ALS $S_p$} & \textbf{Total $S_p$} & \textbf{FP $e_p$} & \textbf{ALS $e_p$} \\
+\midrule
+\input{generated/tab_bench_dataproc}
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\section{Tuning Spark Itself}
+\label{sec:spark_tuning}
+Scaling out is one lever; configuring Spark is another. On the Standalone cluster (\TuneCores{} cores, median of \TuneRepeats{} warmed-up runs) we measure four choices (Fig.~\ref{fig:spark_tuning}, Table~\ref{tab:spark_tuning}) and inspect the physical plans with \texttt{explain("formatted")} (Table~\ref{tab:plans}).
+\begin{itemize}
+    \item \textbf{Shuffle partitions and AQE.} The default of 200 shuffle partitions creates many tiny tasks on a few cores. For the basket \texttt{groupBy} the best setting is \BestPartsBasket{} partitions (AQE \BestPartsBasketAqe, \BestPartsBasketSec{}~s) compared with \DefaultPartsBasketSec{}~s at 200 with AQE and \DefaultPartsBasketNoAqeSec{}~s without. AQE coalesces small shuffle partitions at run time and so removes most of the penalty of a poor static setting.
+    \item \textbf{Join strategy.} Joining the order lines with the small product table as a sort-merge join shuffles both sides; broadcasting the product table removes the shuffle of the large side (\SortMergeJoinSec{}~s vs.\ \BroadcastJoinSec{}~s, \BroadcastSpeedup). The plans confirm the operator (\texttt{SortMergeJoin} vs.\ \texttt{BroadcastHashJoin}). The FP-Growth holdout evaluation uses the same idea: the few hundred rules are broadcast and matched against the baskets inside Spark instead of being collected to the driver.
+    \item \textbf{Arrow.} Converting \ToPandasRows{} rows to pandas takes \ToPandasNoArrowSec{}~s row by row and \ToPandasArrowSec{}~s with Arrow (\ArrowSpeedup).
+    \item \textbf{Caching.} A DataFrame reused several times is faster from memory than re-read from Parquet (\DiskReadSec{}~s vs.\ \CachedReadSec{}~s, \CacheSpeedup), at the cost of executor memory; the pipeline therefore caches only DataFrames that are reused and unpersists them afterwards.
+\end{itemize}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\textwidth]{figures/spark_tuning.png}
+\caption{Shuffle partitions with and without AQE for two workloads, and the effect of broadcasting, Arrow and caching.}
+\label{fig:spark_tuning}
+\end{figure*}
+
+\begin{table}[!t]
+\centering
+\caption{Spark Configuration Experiments (Median $\pm$ Std)}
+\label{tab:spark_tuning}
+\scriptsize
+\begin{tabular}{@{}llr@{}}
+\toprule
+\textbf{Workload} & \textbf{Setting} & \textbf{Time (s)} \\
+\midrule
+\input{generated/tab_spark_tuning}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[!t]
+\centering
+\caption{Operators in the Saved Physical Plans}
+\label{tab:plans}
+\scriptsize
+\begin{tabular}{@{}llrrrl@{}}
+\toprule
+\textbf{Step} & \textbf{Plan} & \textbf{Shuffles} & \textbf{Broadcast joins} & \textbf{Sort-merge} & \textbf{Pruned} \\
+\midrule
+\input{generated/tab_plans}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Single Machine: pandas vs.\ Spark}
 \label{sec:single}
+The same four operations (load the order lines, count baskets, baskets per product, exact one-to-one rules by pair counting) are run on the same machine with pandas and with Spark in \texttt{local[\SnSparkParallelism]} mode, timed the same way (Fig.~\ref{fig:single_node}, Table~\ref{tab:single_node}). pandas reads the CSV in \SnLoadSec{}~s with its default parser and in \SnLoadPyarrowSec{}~s with the multi-threaded pyarrow engine; pair counting takes \SnPandasPairRulesSec{}~s in pandas and \SnSparkPairRulesSec{}~s in Spark. On data of this size, pandas avoids Spark's task scheduling and JVM overhead; Spark's advantage appears when the data, or the search space of the algorithm, no longer fits one machine.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figures/single_node_vs_spark.png}
+\caption{Same operations with pandas and Spark \texttt{local[*]} on one machine.}
+\label{fig:single_node}
+\end{figure}
+
+\begin{table}[!t]
+\centering
+\caption{pandas vs.\ Spark \texttt{local[*]} (Median Time in Seconds)}
+\label{tab:single_node}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+\textbf{Operation} & \textbf{pandas} & \textbf{Spark} \\
+\midrule
+\input{generated/tab_single_node}
+\bottomrule
+\end{tabular}
+\end{table}
+
 For reference, a plain Pandas script with compact integer types loads the \SnRowsM{} order-product rows in \SnLoadSec{}~s into \SnFrameMiB{}~MiB (peak process memory \SnPeakMiB{}~MiB) and derives all \SnRules{} one-to-one rules by exact frequent-pair counting in \SnTotalSec{}~s end-to-end. This also independently confirms the Spark FP-Growth rules. The one-hot basket matrix that generic FP-Growth implementations take as input would need about \SnOneHotGiB{}~GiB even as booleans. Spark's advantage on this dataset is therefore architectural (no dense encoding, horizontal scaling), not that the raw data would not fit into memory.
 
 \section{Conclusion and Future Work}
-We built a reproducible Spark pipeline over \RawCsvGiB{}~GiB of grocery data and measured each of its claims directly. Parquet is \FmtCompression{} smaller and answers aggregate queries \FmtAggSpeedup{} faster than CSV in a like-for-like test. Hash partitioning on \texttt{user\_id} is balanced (max/min \HashSkew), with the top 1\% of users holding \TopOnePctShare{} of rows. FP-Growth rules are interpretable and can be checked on unseen baskets. Explicit ALS should be judged against a baseline and, more importantly, with ranking metrics on a temporal split. On a single host, scaling beyond two workers is bounded by parallel overhead, which the Karp--Flatt metric and the event-log statistics quantify.
+We built a reproducible Spark pipeline over \RawCsvGiB{}~GiB of grocery data and measured each of its claims directly. Parquet is \FmtCompression{} smaller and answers aggregate queries \FmtAggSpeedup{} faster than CSV in a like-for-like test. Hash partitioning on \texttt{user\_id} is balanced (max/min \HashSkew), with the top 1\% of users holding \TopOnePctShare{} of rows. FP-Growth rules are interpretable and can be checked on unseen baskets. Explicit ALS should be judged against a baseline and, more importantly, with ranking metrics on a temporal split. Hyperparameters are chosen on validation data and the test data is used once. On a single host, scaling beyond two workers is bounded by parallel overhead, which the Karp--Flatt metric and the event-log statistics quantify; the Dataproc runs separate this overhead from contention for one machine. Spark's own configuration (shuffle partitions, AQE, broadcast joins, Arrow, caching) matters as much as the number of workers on data of this size.
 
-Future work: (1) a multi-machine deployment and a weak-scaling study (data per worker held constant), (2) tuning \texttt{spark.sql.shuffle.partitions}, broadcast joins and Adaptive Query Execution against the measured shuffle cost, (3) a hyperparameter search for implicit ALS with \texttt{TrainValidationSplit}, and (4) a hybrid recommender that combines basket rules with ALS scores.
+Future work: (1) a weak-scaling study in which the data per worker is held constant, (2) a hybrid recommender in which basket rules re-rank ALS candidates, and (3) incremental model updates with Structured Streaming as new orders arrive.
 
 \begin{thebibliography}{99}
 
